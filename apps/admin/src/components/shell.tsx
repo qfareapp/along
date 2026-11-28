@@ -21,6 +21,7 @@ import {
   ArrowUpRight,
   HeartHandshake,
   Gamepad2,
+  Mail,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import type { Session } from "@/lib/types";
@@ -135,6 +136,17 @@ export function Shell({ children }: { children: ReactNode }) {
                 )}
               </Link>
             ))}
+          <a
+            href="https://mail.hostinger.com/auth/login"
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setOpen(false)}
+            className="flex items-center gap-3 rounded-xl px-3 py-3 text-xs text-white/60 transition-colors hover:bg-white/7 hover:text-white"
+          >
+            <Mail size={17} strokeWidth={1.7} />
+            Email inbox
+            <ArrowUpRight size={14} className="ml-auto" aria-label="Opens in a new tab" />
+          </a>
         </nav>
         <div className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-4">
           <ShieldCheck size={23} className="mb-3 text-[#f4c9a8]" />
