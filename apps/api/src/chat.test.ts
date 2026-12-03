@@ -157,6 +157,19 @@ test("replies reference messages in the same conversation and only the sender ca
   assert.equal(thread.body.data.messages.find((m: { id: string }) => m.id === id).text, "This message was deleted");
 });
 
+test("APK inbox and message identifiers work with retries", async () => {
+  const inbox = await request(app).get("/api/v1/conversations/inbox?limit=1").set(as("asha"));
+  assert.equal(inbox.status, 200, JSON.stringify(inbox.body));
+  assert.equal(inbox.body.data.items[0].id, conversationId);
+  assert.equal(typeof inbox.body.data.totalUnread, "number");
+  const payload = { text: "APK compatibility", clientId: "apk-retry-1234" };
+  const first = await request(app).post(`/api/v1/conversations/${conversationId}/messages`).set(as("asha")).send(payload);
+  const second = await request(app).post(`/api/v1/conversations/${conversationId}/messages`).set(as("asha")).send(payload);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.equal(first.body.data.id, second.body.data.id);
+});
+
 test("members can send photos and documents that only the pair can open", async () => {
   const png = await sharp({
     create: { width: 40, height: 30, channels: 3, background: "#F47768" },

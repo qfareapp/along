@@ -259,6 +259,7 @@ export async function eraseAccount(userId: string, now = new Date()) {
       { $or: [{ recipient: user._id }, { actor: user._id }] },
       { session },
     );
+    await EmailLoginChallenge.deleteMany({ user: user._id }, { session });
     await RefreshSession.deleteMany({ user: user._id }, { session });
     await EmailLoginChallenge.deleteMany({ user: user._id }, { session });
     await PushDevice.deleteMany({ user: user._id }, { session });

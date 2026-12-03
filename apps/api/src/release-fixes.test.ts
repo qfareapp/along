@@ -261,7 +261,7 @@ test("F16 inbox pages use a stable tie-breaker and total unread includes convers
   assert.equal(new Set(ids).size, 5);
 });
 
-test("F09 Android-only release accepts owned Android tokens and rejects unsupported platforms", async () => {
+test("push registration accepts owned Android and iOS tokens and rejects unsupported platforms", async () => {
   const a = await member();
   const body = {
     installationId: `android-${a.id}`,
@@ -295,7 +295,7 @@ test("F09 Android-only release accepts owned Android tokens and rejects unsuppor
         .set(a.headers)
         .send({ ...body, platform: "ios" })
     ).status,
-    400,
+    204,
   );
 });
 

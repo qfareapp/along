@@ -313,6 +313,7 @@ async function persistDirectMessage(input: {
     size: number;
   };
 }) {
+  await Message.init();
   try {
     return await mongoose.connection.transaction(async (session) => {
       const old = await replayMessage(
