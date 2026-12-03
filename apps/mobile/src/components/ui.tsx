@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import {
   ActivityIndicator,
+  AccessibilityInfo,
   Animated,
   Image,
   Keyboard,
@@ -372,27 +373,62 @@ export function Chip({
 export function Field({
   label,
   error,
+  icon,
+  trailing,
   ...props
-}: TextInputProps & { label?: string; error?: string }) {
+}: TextInputProps & {
+  label?: string;
+  error?: string;
+  /** Leading icon shown inside the field. */
+  icon?: IconName;
+  /** Content shown at the end of the field, such as a show/hide toggle. */
+  trailing?: ReactNode;
+}) {
   const reveal = useRevealFocusedInput();
+  const [focused, setFocused] = useState(false);
+  const decorated = !!(icon || trailing);
+  const borderColor = error ? "#BA4034" : focused ? c.coralBright : c.line;
+  const input = (
+    <TextInput
+      accessibilityLabel={label ?? props.placeholder}
+      placeholderTextColor="#95928D"
+      {...props}
+      onFocus={(e) => {
+        props.onFocus?.(e);
+        setFocused(true);
+        // Moving between fields while the keyboard is already open fires no keyboard event.
+        if (Keyboard.isVisible()) reveal();
+      }}
+      onBlur={(e) => {
+        props.onBlur?.(e);
+        setFocused(false);
+      }}
+      style={[
+        s.input,
+        decorated ? s.inputBare : { borderColor },
+        props.multiline && { minHeight: 110, textAlignVertical: "top" },
+        props.style,
+      ]}
+    />
+  );
   return (
     <View style={{ gap: 7, marginBottom: 15 }}>
       {label && <Text style={text.label}>{label}</Text>}
-      <TextInput
-        accessibilityLabel={label ?? props.placeholder}
-        placeholderTextColor="#95928D"
-        {...props}
-        onFocus={(e) => {
-          props.onFocus?.(e);
-          // Moving between fields while the keyboard is already open fires no keyboard event.
-          if (Keyboard.isVisible()) reveal();
-        }}
-        style={[
-          s.input,
-          props.multiline && { minHeight: 110, textAlignVertical: "top" },
-          props.style,
-        ]}
-      />
+      {decorated ? (
+        <View style={[s.inputShell, { borderColor }]}>
+          {icon && (
+            <Ionicons
+              name={icon}
+              size={19}
+              color={focused ? c.coralBright : c.teal}
+            />
+          )}
+          {input}
+          {trailing}
+        </View>
+      ) : (
+        input
+      )}
       {error && (
         <Text
           accessibilityRole="alert"
@@ -428,14 +464,35 @@ export function SegmentedToggle<T extends string>({
     options.findIndex((o) => o.value === value),
   );
   const [slide] = useState(() => new Animated.Value(index));
+  const [reducedMotion, setReducedMotion] = useState(true);
   useEffect(() => {
+    let disposed = false;
+    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
+      if (!disposed) setReducedMotion(value);
+    });
+    const sub = AccessibilityInfo.addEventListener(
+      "reduceMotionChanged",
+      setReducedMotion,
+    );
+    return () => {
+      disposed = true;
+      sub.remove();
+    };
+  }, []);
+  useEffect(() => {
+    slide.stopAnimation();
+    if (reducedMotion) {
+      slide.setValue(index);
+      return;
+    }
     Animated.spring(slide, {
       toValue: index,
       friction: 9,
       tension: 90,
       useNativeDriver: Platform.OS !== "web",
     }).start();
-  }, [index, slide]);
+    return () => slide.stopAnimation();
+  }, [index, slide, reducedMotion]);
   const segment = width ? (width - 8) / options.length : 0;
   return (
     <View
@@ -643,6 +700,24 @@ const s = StyleSheet.create({
     color: c.charcoal,
     backgroundColor: "#FFFBF7",
     fontSize: 14,
+  },
+  inputShell: {
+    minHeight: 54,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingLeft: 14,
+    paddingRight: 6,
+    borderWidth: 1,
+    borderRadius: 16,
+    backgroundColor: "#FFFBF7",
+  },
+  inputBare: {
+    flex: 1,
+    borderWidth: 0,
+    paddingHorizontal: 0,
+    backgroundColor: "transparent",
+    ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : {}),
   },
   toggle: {
     flexDirection: "row",

@@ -7,6 +7,8 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { MulterError } from "multer";
 import { config } from "./config.js";
+import { observeRequests, diagnosticsRouter } from "./observability.js";
+import { runtimeStatus } from "./runtime-status.js";
 import { appRateLimits } from "./rate-limits.js";
 import { adminRouter } from "./admin/router.js";
 import { discoveryRouter } from "./discovery.js";
@@ -25,7 +27,13 @@ import {
   completion,
   discoveryUserIds,
 } from "./onboarding.js";
-import { authenticate, digest, tokens, type AuthedRequest } from "./auth.js";
+import {
+  authenticate,
+  tokens,
+  rotateTokens,
+  revokeSession,
+  type AuthedRequest,
+} from "./auth.js";
 import {
   Activity,
   Block,
@@ -42,9 +50,11 @@ import { airportRouter } from "./airports.js";
 import { eraseAccount } from "./account-deletion.js";
 import { safetyRouter } from "./safety.js";
 import { publicPoliciesRouter } from "./public-policies.js";
+import { passwordRecoveryRouter } from "./password-recovery.js";
+import { emailLoginRouter } from "./email-login.js";
 import { policyVersion } from "../../../packages/policies/index.js";
 import { communitiesRouter } from "./communities.js";
-import { communityAccess } from "./community-service.js";
+import { communityAccess, communityEvents } from "./community-service.js";
 import { Community } from "./community-models.js";
 import { announceCommunityPlan } from "./community-notifications.js";
 import {
@@ -76,6 +86,7 @@ const validId = (value: unknown) => {
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  app.use(observeRequests);
   if (config.TRUST_PROXY_HOPS > 0)
     app.set("trust proxy", config.TRUST_PROXY_HOPS);
   app.use(helmet());
@@ -95,14 +106,19 @@ export function createApp() {
     res.json({ status: "ok", service: "along-api" }),
   );
   app.get("/ready", (_req, res) => {
-    const ready = mongoose.connection.readyState === 1;
+    const ready =
+      mongoose.connection.readyState === 1 &&
+      runtimeStatus.initialization !== "initializing";
     res.status(ready ? 200 : 503).json({
       status: ready ? "ready" : "unavailable",
       database: ready ? "connected" : "disconnected",
     });
   });
   app.use("/api/v1", (_req, res, next) => {
-    if (mongoose.connection.readyState !== 1) {
+    if (
+      mongoose.connection.readyState !== 1 ||
+      runtimeStatus.initialization === "initializing"
+    ) {
       res.status(503).json({
         error: {
           code: "DATABASE_UNAVAILABLE",
@@ -115,6 +131,9 @@ export function createApp() {
   });
   const authLimit = rateLimit({ windowMs: 15 * 60000, limit: 20 });
   app.use("/api/v1/admin", adminRouter());
+  app.use("/api/v1/auth/password", passwordRecoveryRouter());
+  app.use("/api/v1/auth/otp", emailLoginRouter());
+  app.use("/api/v1/diagnostics", diagnosticsRouter());
   app.use("/api/v1", safetyRouter());
   app.use("/api/v1/discovery", discoveryRouter());
   app.use("/api/v1/airports", airportRouter());
@@ -141,30 +160,42 @@ export function createApp() {
     const body = registration.parse(req.body);
     if (!config.JWT_SECRET)
       throw fail(503, "Authentication is not configured.");
-    const user = await User.create({
-      email: body.email,
-      passwordHash: await bcrypt.hash(body.password, 12),
-      name: body.name,
-      birthDate: body.birthDate,
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const data = await mongoose.connection.transaction(async (session) => {
+      const [user] = await User.create(
+        [
+          {
+            email: body.email,
+            passwordHash,
+            name: body.name,
+            birthDate: body.birthDate,
+          },
+        ],
+        { session },
+      );
+      await Profile.create(
+        [
+          {
+            user: user!._id,
+            ...(body.acceptTerms
+              ? {
+                  consents: {
+                    termsAt: new Date(),
+                    guidelinesAt: new Date(),
+                    version: policyVersion,
+                  },
+                }
+              : {}),
+          },
+        ],
+        { session },
+      );
+      return {
+        ...(await tokens(String(user!._id), session)),
+        user: { id: user!._id, name: user!.name, emailVerified: false },
+      };
     });
-    await Profile.create({
-      user: user._id,
-      ...(body.acceptTerms
-        ? {
-            consents: {
-              termsAt: new Date(),
-              guidelinesAt: new Date(),
-              version: policyVersion,
-            },
-          }
-        : {}),
-    });
-    res.status(201).json({
-      data: {
-        ...(await tokens(String(user._id))),
-        user: { id: user._id, name: user.name, emailVerified: false },
-      },
-    });
+    res.status(201).json({ data });
   });
   app.post("/api/v1/auth/login", authLimit, async (req, res) => {
     const body = credentials.parse(req.body);
@@ -195,23 +226,16 @@ export function createApp() {
     const { refreshToken } = z
       .object({ refreshToken: z.string().min(40).max(200) })
       .parse(req.body);
-    // Atomic consume prevents two concurrent refreshes reusing a token.
-    const session = await RefreshSession.findOneAndDelete({
-      tokenHash: digest(refreshToken),
-      expiresAt: { $gt: new Date() },
-    });
-    if (
-      !session ||
-      !(await User.exists({ _id: session.user, status: "active" }))
-    )
-      throw fail(401, "Session expired.");
-    res.json({ data: await tokens(String(session.user)) });
+    res.json({ data: await rotateTokens(refreshToken) });
   });
   app.post("/api/v1/auth/logout", async (req, res) => {
     const { refreshToken } = z
       .object({ refreshToken: z.string().max(200) })
       .parse(req.body);
-    await RefreshSession.deleteOne({ tokenHash: digest(refreshToken) });
+    await revokeSession(
+      refreshToken,
+      req.headers.authorization?.replace(/^Bearer /, ""),
+    );
     res.status(204).end();
   });
   app.get("/api/v1/categories", async (_req, res) =>
@@ -410,6 +434,7 @@ export function createApp() {
       const data = input.communityId
         ? await mongoose.connection.transaction(create)
         : await create();
+      if (data.community) communityEvents.emit("changed", String(data.community));
       res.status(201).json({ data });
     },
   );

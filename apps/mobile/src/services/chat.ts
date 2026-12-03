@@ -1,9 +1,9 @@
 import { compressPhoto } from "./compressPhoto";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { Platform } from "react-native";
 import { api, apiBaseUrl, demoMode } from "./api";
 import { useCompletion } from "./onboarding";
-import { usePlanGroups } from "./planGroups";
+import { usePlanGroups, type GroupMessage } from "./planGroups";
 
 export type ChatMember = {
   id: string;
@@ -19,6 +19,8 @@ export type ChatAttachment = {
   path: string;
 };
 export type ChatMessage = {
+  deleted?: boolean;
+  replyToId?: string | null;
   gameInvitationId?: string | null;
   gameSessionId?: string | null;
   gameEvent?: string | null;
@@ -39,6 +41,7 @@ export type ConversationSummary = {
   unread: number;
 };
 export type ConversationThread = {
+  nextBefore?: string | null;
   airportConnection?: boolean;
   airportPaused?: boolean;
   activityConnection?: boolean;
@@ -51,19 +54,41 @@ export type ConversationThread = {
 };
 export function useConversations() {
   const completion = useCompletion();
-  return useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["conversations"],
     enabled: !demoMode && !!completion.data?.activated,
-    queryFn: () => api<ConversationSummary[]>("/conversations"),
+    initialPageParam: "",
+    queryFn: ({ pageParam }) =>
+      api<{
+        items: ConversationSummary[];
+        nextCursor: string | null;
+        totalUnread: number;
+      }>(
+        `/conversations/inbox${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ""}`,
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
     retry: false,
     refetchInterval: 10000,
   });
+  return {
+    ...query,
+    data: query.data
+      ? [
+          ...new Map(
+            query.data.pages
+              .flatMap((page) => page.items)
+              .map((row) => [row.id, row]),
+          ).values(),
+        ]
+      : undefined,
+    totalUnread: query.data?.pages[0]?.totalUnread ?? 0,
+  };
 }
 export function useUnreadCount() {
-  const { data } = useConversations();
+  const { totalUnread } = useConversations();
   const groups = usePlanGroups(true);
   return (
-    (data?.reduce((sum, c) => sum + c.unread, 0) ?? 0) +
+    totalUnread +
     (groups.data?.reduce((sum, group) => sum + group.unread, 0) ?? 0)
   );
 }
@@ -76,11 +101,14 @@ export function useThread(id?: string) {
     refetchInterval: 4000,
   });
 }
-export const sendChatMessage = (id: string, text: string) =>
+export const sendChatMessage = (id: string, text: string, clientId?: string, replyTo?: string) =>
   api<ChatMessage>(`/conversations/${id}/messages`, {
     method: "POST",
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, clientId, replyTo }),
   });
+/** Called on a new user submission; retain the result for every retry. */
+export const newChatSubmissionId = () =>
+  `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 export type OutgoingAttachment = {
   uri: string;
   name: string;
@@ -89,22 +117,40 @@ export type OutgoingAttachment = {
   kind: "image" | "file";
   file?: Blob;
 };
-export async function sendChatAttachment(
-  id: string,
+const preparedPhotos = new WeakMap<
+  OutgoingAttachment,
+  Promise<OutgoingAttachment>
+>();
+async function uploadAttachment<T>(
+  path: string,
   attachment: OutgoingAttachment,
   text: string,
+  clientId?: string,
+  replyTo?: string,
 ) {
   if (attachment.kind === "image" || attachment.mimeType.startsWith("image/")) {
-    const photo = await compressPhoto(attachment.uri);
-    attachment = {
-      ...attachment,
-      ...photo,
-      kind: "image",
-      name: attachment.name.replace(/\.[^.]+$/, "") + ".jpg",
-      file: undefined,
-    };
+    const source = attachment;
+    let prepared = preparedPhotos.get(source);
+    if (!prepared) {
+      prepared = compressPhoto(source.uri)
+        .then((photo) => ({
+          ...source,
+          ...photo,
+          kind: "image" as const,
+          name: source.name.replace(/\.[^.]+$/, "") + ".jpg",
+          file: undefined,
+        }))
+        .catch((error) => {
+          preparedPhotos.delete(source);
+          throw error;
+        });
+      preparedPhotos.set(source, prepared);
+    }
+    attachment = await prepared;
   }
   const form = new FormData();
+  if (clientId) form.append("clientId", clientId);
+  if (replyTo) form.append("replyTo", replyTo);
   if (text.trim()) form.append("text", text.trim());
   if (Platform.OS === "web")
     form.append(
@@ -118,20 +164,52 @@ export async function sendChatAttachment(
       name: attachment.name,
       type: attachment.mimeType,
     } as unknown as Blob);
-  return api<ChatMessage>(`/conversations/${id}/attachments`, {
-    method: "POST",
-    body: form,
-  });
+  return api<T>(path, { method: "POST", body: form });
 }
-/** A short-lived download URL, so files open without sharing the session token. */
-export async function attachmentUrl(conversationId: string, messageId: string) {
-  const { path } = await api<{ path: string }>(
-    `/conversations/${conversationId}/messages/${messageId}/attachment-link`,
-    { method: "POST" },
+export const sendChatAttachment = (
+  id: string,
+  attachment: OutgoingAttachment,
+  text: string,
+  clientId?: string,
+  replyTo?: string,
+) =>
+  uploadAttachment<ChatMessage>(
+    `/conversations/${id}/attachments`,
+    attachment,
+    text,
+    clientId,
+    replyTo,
   );
+export const sendGroupAttachment = (
+  groupId: string,
+  attachment: OutgoingAttachment,
+  text: string,
+  clientId: string,
+  replyTo?: string,
+) =>
+  uploadAttachment<GroupMessage>(
+    `/plan-groups/${groupId}/attachments`,
+    attachment,
+    text,
+    clientId,
+    replyTo,
+  );
+/** A short-lived download URL, so files open without sharing the session token. */
+async function downloadUrl(linkPath: string) {
+  const { path } = await api<{ path: string }>(linkPath, { method: "POST" });
   return `${apiBaseUrl}${path}`;
 }
-export const attachmentLabel = (message: ChatMessage) =>
+export const attachmentUrl = (conversationId: string, messageId: string) =>
+  downloadUrl(
+    `/conversations/${conversationId}/messages/${messageId}/attachment-link`,
+  );
+export const groupAttachmentUrl = (groupId: string, messageId: string) =>
+  downloadUrl(
+    `/plan-groups/${groupId}/messages/${messageId}/attachment-link`,
+  );
+export const attachmentLabel = (
+  message: Pick<ChatMessage, "text" | "attachment">,
+) =>
   message.text ||
   (message.attachment?.kind === "image"
     ? "📷 Photo"

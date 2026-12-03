@@ -8,8 +8,12 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
+      "bundleIdentifier": "com.qfareapp.along",
       "supportsTablet": true,
-      "requireFullScreen": false
+      "requireFullScreen": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.qfareapp.along",
@@ -46,7 +50,10 @@
       "expo-secure-store",
       [
         "expo-notifications",
-        { "color": "#015D5E", "defaultChannel": "messages" }
+        {
+          "color": "#015D5E",
+          "defaultChannel": "messages"
+        }
       ],
       [
         "expo-location",

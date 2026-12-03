@@ -3,7 +3,7 @@ import * as SecureStore from "expo-secure-store";
 import { apiRequest } from "./apiRequest";
 import { clearPushRegistration } from "./pushSession";
 
-export const demoMode = process.env.EXPO_PUBLIC_DEMO_MODE !== "false";
+export const demoMode = process.env.EXPO_PUBLIC_DEMO_MODE === "true";
 const baseUrl = process.env.EXPO_PUBLIC_API_URL;
 export const apiBaseUrl = baseUrl;
 let webAccessToken: string | null = null;
@@ -14,7 +14,10 @@ export async function getAccessToken() {
     : SecureStore.getItemAsync("along.access");
 }
 let refreshPending: Promise<boolean> | null = null;
+let signingOut = false;
+export const isSigningOut = () => signingOut;
 async function refreshAccess() {
+  if (signingOut) return false;
   if (!refreshPending)
     refreshPending = (async () => {
       const token =
@@ -63,6 +66,40 @@ export async function clearSession() {
       SecureStore.deleteItemAsync("along.access"),
       SecureStore.deleteItemAsync("along.refresh"),
     ]);
+}
+/** Fail visibly while offline; keep credentials until the server confirms revocation. */
+export async function signOutSession() {
+  if (signingOut) throw new Error("Sign-out is already in progress.");
+  signingOut = true;
+  try {
+    if (!demoMode) {
+      if (refreshPending) await refreshPending;
+      const refreshToken =
+        Platform.OS === "web"
+          ? webRefreshToken
+          : await SecureStore.getItemAsync("along.refresh");
+      const accessToken = await getAccessToken();
+      if (refreshToken) {
+        if (!baseUrl) throw new Error("The API connection is not configured.");
+        const response = await fetch(`${baseUrl}/auth/logout`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({ refreshToken }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!response.ok)
+          throw new Error(
+            "Could not sign out securely. Please reconnect and try again.",
+          );
+      }
+    }
+    await clearSession();
+  } finally {
+    signingOut = false;
+  }
 }
 // Image requests need the same session refresh as JSON requests. Keep the
 // authenticated bytes local instead of delegating bearer tokens to Image caches.

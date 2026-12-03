@@ -2,9 +2,18 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { rateLimit } from "express-rate-limit";
+import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { authenticate, type AuthedRequest } from "./auth.js";
 import { fail, requireReady } from "./onboarding.js";
+import { config } from "./config.js";
+import { readChatAttachment, storeChatAttachment } from "./chat-storage.js";
+import {
+  contentHash,
+  discardAttachment,
+  prepareAttachment,
+  receiveAttachment,
+} from "./chat-attachments.js";
 import { Activity, ActivityInterest, Block } from "./models.js";
 import {
   PlanGroup,
@@ -67,8 +76,115 @@ async function summary(access: GroupAccess, userId: string) {
   };
 }
 
+const linkAudience = "along-group-attachment";
+const clientIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/);
+
+/** Loads an attachment the member may see right now, or throws 404. */
+async function groupAttachment(
+  userId: string,
+  id: unknown,
+  messageId: unknown,
+) {
+  const access = await authorisePlanGroup(userId, id);
+  const message = await PlanGroupMessage.findOne({
+    _id: groupId(messageId),
+    group: access.group._id,
+    sender: { $nin: access.hiddenSenders },
+    sequence: { $gt: access.member.joinedAfter },
+    deletedAt: null,
+  })
+    .select("+attachment.asset")
+    .lean();
+  if (!message?.attachment?.asset) throw fail(404, "Attachment unavailable.");
+  return message.attachment as {
+    asset: string;
+    kind: "image" | "file";
+    name: string;
+    mimeType: string;
+  };
+}
+
+function assertCanPost(access: GroupAccess) {
+  if (!access.canSend)
+    throw fail(
+      403,
+      access.group.messagingMode === "organiser_only" && !access.isOrganiser
+        ? "Only the organiser can send messages in this group."
+        : "Messaging is restricted. Contact support to appeal.",
+    );
+}
+
+async function assertCanReply(
+  access: GroupAccess,
+  replyTo: string | undefined,
+  session?: mongoose.ClientSession,
+) {
+  if (
+    replyTo &&
+    !(await PlanGroupMessage.exists({
+      _id: groupId(replyTo),
+      group: access.group._id,
+      sender: { $nin: access.hiddenSenders },
+      sequence: { $gt: access.member.joinedAfter },
+      deletedAt: null,
+    }).session(session ?? null))
+  )
+    throw fail(404, "Original message unavailable.");
+}
+
+/** Returns the message already saved for this upload, if this is a retry. */
+async function replayUpload(
+  access: GroupAccess,
+  sender: string,
+  clientId: string,
+  hash: string,
+  session?: mongoose.ClientSession,
+) {
+  const previous = await PlanGroupMessage.findOne({
+    group: access.group._id,
+    sender,
+    clientId,
+  })
+    .select("+requestHash")
+    .session(session ?? null);
+  if (previous && previous.requestHash !== hash)
+    throw fail(
+      409,
+      "This message submission was already used for different content.",
+    );
+  return previous;
+}
+
 export function planGroupsRouter() {
   const router = Router();
+  // Short-lived signed links let the app open files without sharing bearer tokens.
+  router.get("/attachments/:token", async (req, res) => {
+    let payload: jwt.JwtPayload | string;
+    try {
+      payload = jwt.verify(String(req.params.token), config.JWT_SECRET ?? "", {
+        algorithms: ["HS256"],
+        issuer: "along",
+        audience: linkAudience,
+      });
+    } catch {
+      throw fail(
+        404,
+        "This download link has expired. Open it again from the chat.",
+      );
+    }
+    if (typeof payload === "string" || !payload.sub)
+      throw fail(404, "Attachment unavailable.");
+    const attachment = await groupAttachment(
+      payload.sub,
+      payload.group,
+      payload.message,
+    );
+    res.set("Cache-Control", "private, no-store");
+    res.set("X-Content-Type-Options", "nosniff");
+    res.attachment(attachment.name);
+    res.type(attachment.mimeType);
+    res.send(await readChatAttachment(attachment.asset));
+  });
   router.use(authenticate, requireReady);
   router.use((req, res, next) => {
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method))
@@ -293,7 +409,9 @@ export function planGroupsRouter() {
           sequence: { $gt: access.member.joinedAfter },
           kind: "message",
           deletedAt: null,
-        }).session(session);
+        })
+          .select("+attachment.asset")
+          .session(session);
         if (!message) throw fail(404, "Message unavailable.");
         if (input.action === "react") {
           if (input.emoji)
@@ -316,6 +434,11 @@ export function planGroupsRouter() {
           if (input.action === "pin")
             message.pinnedAt = input.pinned ? new Date() : undefined;
           else {
+            if (message.attachment?.asset) {
+              const { queueAsset } = await import("./account-deletion.js");
+              await queueAsset(message.attachment.asset, session);
+            }
+            message.set("attachment", undefined);
             message.text = "Message removed";
             message.deletedAt = new Date();
             message.pinnedAt = undefined;
@@ -427,7 +550,7 @@ export function planGroupsRouter() {
     const input = z
       .object({
         text: z.string().trim().min(1).max(2000),
-        clientId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/),
+        clientId: clientIdSchema,
         replyTo: z.string().optional(),
       })
       .strict()
@@ -445,29 +568,13 @@ export function planGroupsRouter() {
         clientId: input.clientId,
       }).session(session);
       if (existing) {
-        if (existing.text !== input.text)
+        if (existing.text !== input.text || existing.attachment?.kind)
           throw fail(409, "This message retry has different text.");
         messageId = String(existing._id);
         return;
       }
-      if (!access.canSend)
-        throw fail(
-          403,
-          access.group.messagingMode === "organiser_only" && !access.isOrganiser
-            ? "Only the organiser can send messages in this group."
-            : "Messaging is restricted. Contact support to appeal.",
-        );
-      if (
-        input.replyTo &&
-        !(await PlanGroupMessage.exists({
-          _id: groupId(input.replyTo),
-          group: access.group._id,
-          sender: { $nin: access.hiddenSenders },
-          sequence: { $gt: access.member.joinedAfter },
-          deletedAt: null,
-        }).session(session))
-      )
-        throw fail(404, "Original message unavailable.");
+      assertCanPost(access);
+      await assertCanReply(access, input.replyTo, session);
       const message = await appendGroupMessage(
         access.group,
         req.userId!,
@@ -485,6 +592,126 @@ export function planGroupsRouter() {
       .status(201)
       .json({ data: groupMessageDto(message!, req.userId!, access) });
   });
+  router.post(
+    "/:id/attachments",
+    write,
+    receiveAttachment,
+    async (req: AuthedRequest, res) => {
+      const userId = req.userId!;
+      // Refuse non-members before reading the form or touching storage.
+      const before = await authorisePlanGroup(userId, req.params.id);
+      const input = z
+        .object({
+          text: z.string().trim().max(2000).default(""),
+          clientId: clientIdSchema,
+          replyTo: z.string().optional(),
+        })
+        .parse(req.body ?? {});
+      const upload = req.file;
+      if (!upload) throw fail(400, "Choose a photo or file to send.");
+      const requestHash = contentHash(
+        input.text,
+        upload.buffer,
+        input.replyTo,
+      );
+      let message = await replayUpload(
+        before,
+        userId,
+        input.clientId,
+        requestHash,
+      );
+      if (!message) {
+        assertCanPost(before);
+        await assertCanReply(before, input.replyTo);
+        const { bytes, name, mimeType, kind } = await prepareAttachment(upload);
+        const asset = await storeChatAttachment(bytes, userId, kind);
+        let saved = false;
+        try {
+          await mongoose.connection.transaction(async (session) => {
+            saved = false;
+            // Permissions may have changed while the file was uploading.
+            const access = await authorisePlanGroup(
+              userId,
+              req.params.id,
+              session,
+            );
+            message = await replayUpload(
+              access,
+              userId,
+              input.clientId,
+              requestHash,
+              session,
+            );
+            if (message) return;
+            assertCanPost(access);
+            await assertCanReply(access, input.replyTo, session);
+            message = await appendGroupMessage(
+              access.group,
+              userId,
+              input.text,
+              "message",
+              session,
+              input.clientId,
+              input.replyTo,
+              {
+                requestHash,
+                attachment: {
+                  kind,
+                  asset,
+                  name,
+                  mimeType,
+                  size: bytes.length,
+                },
+              },
+            );
+            saved = true;
+          });
+        } catch (error) {
+          await discardAttachment(asset);
+          throw error;
+        }
+        // A concurrent identical request may have saved its own copy first.
+        if (!saved) await discardAttachment(asset);
+      }
+      const access = await authorisePlanGroup(userId, req.params.id);
+      res.status(201).json({ data: groupMessageDto(message!, userId, access) });
+    },
+  );
+  router.get(
+    "/:id/messages/:messageId/attachment",
+    async (req: AuthedRequest, res) => {
+      const attachment = await groupAttachment(
+        req.userId!,
+        req.params.id,
+        req.params.messageId,
+      );
+      res.set("X-Content-Type-Options", "nosniff");
+      if (attachment.kind !== "image") res.attachment(attachment.name);
+      res.type(attachment.mimeType);
+      res.send(await readChatAttachment(attachment.asset));
+    },
+  );
+  router.post(
+    "/:id/messages/:messageId/attachment-link",
+    async (req: AuthedRequest, res) => {
+      await groupAttachment(req.userId!, req.params.id, req.params.messageId);
+      const token = jwt.sign(
+        {
+          sub: req.userId,
+          group: String(req.params.id),
+          message: String(req.params.messageId),
+        },
+        config.JWT_SECRET!,
+        {
+          algorithm: "HS256",
+          expiresIn: "5m",
+          issuer: "along",
+          audience: linkAudience,
+        },
+      );
+      res.json({ data: { path: `/plan-groups/attachments/${token}` } });
+    },
+  );
   router.post("/:id/read", async (req: AuthedRequest, res) => {
     const { throughSequence } = z
       .object({ throughSequence: z.number().int().min(0) })

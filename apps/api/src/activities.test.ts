@@ -304,6 +304,52 @@ test("search matches descriptions and category names, and filters compose", asyn
   await Activity.deleteOne({ _id: today._id });
 });
 
+test("tomorrow and this month follow the member's calendar", async () => {
+  const offset = 330 * 60000;
+  const local = new Date(Date.now() + offset);
+  const year = local.getUTCFullYear(),
+    month = local.getUTCMonth(),
+    date = local.getUTCDate();
+  // A given local day and time, as a real instant.
+  const at = (m: number, d: number, hour: number, minute = 0) =>
+    new Date(Date.UTC(year, m, d, hour, minute) - offset);
+  const dates: [string, Date][] = [
+    ["Late tonight", at(month, date, 23, 59)],
+    ["Tomorrow noon", at(month, date + 1, 12)],
+    ["Month end", at(month + 1, 0, 23, 59)],
+    ["Next month", at(month + 1, 1, 12)],
+  ];
+  const rows = await Activity.create(
+    dates.map(([title, startsAt]) =>
+      input({ title, startsAt, activityType: "group", capacity: 3 }),
+    ),
+  );
+  const titles = async (when: string) =>
+    (
+      await get(`activities/browse?when=${when}&kind=group&timezoneOffset=-330`)
+    ).body.data.items
+      .map((p: any) => p.title)
+      .sort();
+  const expected = (from: Date, to: Date) =>
+    dates
+      .filter(([, startsAt]) => startsAt >= from && startsAt < to)
+      .map(([title]) => title)
+      .sort();
+  assert.deepEqual(
+    await titles("tomorrow"),
+    expected(at(month, date + 1, 0), at(month, date + 2, 0)),
+  );
+  const thisMonth = await titles("month");
+  assert.deepEqual(
+    thisMonth,
+    expected(at(month, date, 0), at(month + 1, 1, 0)),
+  );
+  assert.ok(thisMonth.includes("Month end"));
+  assert.ok(!thisMonth.includes("Next month"));
+  assert.equal((await get("activities/browse?when=year")).status, 400);
+  await Activity.deleteMany({ _id: { $in: rows.map((p) => p._id) } });
+});
+
 test("pagination has stable order, accurate totals, and no duplicates", async () => {
   const extra = await Activity.create([
     input({ title: "Second coffee" }),

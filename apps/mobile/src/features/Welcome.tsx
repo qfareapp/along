@@ -65,15 +65,11 @@ export default function Welcome() {
           <Button onPress={() => router.push("/auth?mode=register")}>
             Create account
           </Button>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push("/auth")}
-            style={{ padding: 17 }}
-          >
-            <Text style={{ textAlign: "center", fontSize: 13, color: c.muted }}>
-              Sign in
-            </Text>
-          </Pressable>
+          <View style={{ height: 12 }} />
+          <Button variant="outline" onPress={() => router.push("/auth")}>
+            Sign in
+          </Button>
+          <View style={{ height: 8 }} />
           {demoMode && (
             <Pressable
               accessibilityRole="button"

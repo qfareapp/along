@@ -339,7 +339,7 @@ export default function LiveActivityDetail() {
               router.push(
                 plan.isOwner
                   ? "/(tabs)/profile"
-                  : `/person?id=${organizer._id}`,
+                  : `/person?id=${organizer._id}&planId=${plan._id}`,
               )
             }
             style={({ pressed }) => [

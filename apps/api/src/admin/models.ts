@@ -114,6 +114,10 @@ export const SupportTicket = mongoose.model(
     { timestamps: true },
   ),
 );
+SupportTicket.schema.index(
+  { updatedAt: 1 },
+  { expireAfterSeconds: 180 * 86400 },
+);
 export const CMSContent = mongoose.model(
   "CMSContent",
   new Schema(

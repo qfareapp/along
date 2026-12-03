@@ -36,7 +36,14 @@ import {
   useKeyboardVisible,
 } from "../components/ui";
 import { api } from "../services/api";
-import { formatChatTime } from "../services/chat";
+import {
+  attachmentLabel,
+  formatChatTime,
+  groupAttachmentUrl,
+  newChatSubmissionId,
+  sendGroupAttachment,
+  type OutgoingAttachment,
+} from "../services/chat";
 import {
   usePlanGroups,
   usePlanGroupThread,
@@ -47,6 +54,15 @@ import {
 } from "../services/planGroups";
 import { colors as c } from "../theme";
 import { GroupMessageTools } from "./GroupMessageTools";
+import { ChatBackground } from "../components/ChatBackground";
+import {
+  AttachButton,
+  AttachTray,
+  MessageAttachment,
+  openDownload,
+  PhotoViewer,
+  useAttachmentPicker,
+} from "../components/ChatAttachments";
 
 export function PlanGroupList() {
   const query = usePlanGroups();
@@ -145,7 +161,9 @@ export function PlanGroupList() {
                   ]}
                   numberOfLines={1}
                 >
-                  {group.lastMessage?.text ?? "No messages yet"}
+                  {group.lastMessage
+                    ? attachmentLabel(group.lastMessage)
+                    : "No messages yet"}
                 </Text>
                 {unread && (
                   <View
@@ -204,10 +222,13 @@ export default function PlanGroupChat() {
   const client = useQueryClient();
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<GroupMessage | null>(null);
+  const [selectedMessage, setSelectedMessage] = useState<GroupMessage | null>(null);
   const [sending, setSending] = useState(false),
     [settingsBusy, setSettingsBusy] = useState(false);
   const [error, setError] = useState(""),
     [settings, setSettings] = useState(false);
+  const picker = useAttachmentPicker(setError);
+  const [viewing, setViewing] = useState<string | null>(null);
   const [older, setOlder] = useState<{
     messages: GroupMessage[];
     nextBefore: number | null;
@@ -218,8 +239,9 @@ export default function PlanGroupChat() {
     id: string;
     name: string;
   } | null>(null);
-  const pending = useRef<{
+  const submission = useRef<{
     text: string;
+    attachment: OutgoingAttachment | null;
     clientId: string;
     replyTo?: string;
   } | null>(null);
@@ -267,26 +289,36 @@ export default function PlanGroupChat() {
     };
   }, [active, data, id, client]);
   async function send() {
-    if (!data?.canSend || !draft.trim() || sending) return;
     const body = draft.trim();
+    const file = picker.pending;
+    if (!data?.canSend || (!body && !file) || sending) return;
     setSending(true);
     setError("");
+    // Reuse the same id when retrying unchanged content, so it posts only once.
     if (
-      pending.current?.text !== body ||
-      pending.current?.replyTo !== replyTo?.id
+      !submission.current ||
+      submission.current.text !== body ||
+      submission.current.attachment !== file ||
+      submission.current.replyTo !== replyTo?.id
     )
-      pending.current = {
+      submission.current = {
         text: body,
-        ...(replyTo ? { replyTo: replyTo.id } : {}),
-        clientId: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`,
+        attachment: file,
+        replyTo: replyTo?.id,
+        clientId: newChatSubmissionId(),
       };
+    const { clientId, replyTo: replyId } = submission.current;
     try {
-      await api<GroupMessage>(`/plan-groups/${id}/messages`, {
-        method: "POST",
-        body: JSON.stringify(pending.current),
-      });
+      if (file)
+        await sendGroupAttachment(id, file, body, clientId, replyId);
+      else
+        await api<GroupMessage>(`/plan-groups/${id}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ text: body, clientId, replyTo: replyId }),
+        });
       setDraft((current) => (current.trim() === body ? "" : current));
-      pending.current = null;
+      picker.setPending((current) => (current === file ? null : current));
+      submission.current = null;
       setReplyTo(null);
       atBottom.current = true;
       await query.refetch();
@@ -300,6 +332,14 @@ export default function PlanGroupChat() {
       void query.refetch();
     } finally {
       setSending(false);
+    }
+  }
+  async function openFile(message: GroupMessage) {
+    setError("");
+    try {
+      await openDownload(await groupAttachmentUrl(id, message.id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't open this file.");
     }
   }
   async function changeMode(messagingMode: GroupMode) {
@@ -593,120 +633,164 @@ export default function PlanGroupChat() {
               : "Group chat · Everyone can send messages"}
           </Text>
         </View>
-        <ScrollView
-          ref={scroll}
-          onScroll={(event) => {
-            const e = event.nativeEvent;
-            atBottom.current =
-              e.contentSize.height -
-                e.contentOffset.y -
-                e.layoutMeasurement.height <
-              100;
-          }}
-          scrollEventThrottle={100}
-          onContentSizeChange={() => {
-            if (atBottom.current)
-              scroll.current?.scrollToEnd({ animated: true });
-          }}
-          contentContainerStyle={{ padding: 18, gap: 12, flexGrow: 1 }}
-        >
-          {(visibleOlder ? visibleOlder.nextBefore : data.nextBefore) !=
-            null && (
-            <Button
-              variant="outline"
-              loading={loadingOlder}
-              onPress={() => void loadOlder()}
-            >
-              Load earlier messages
-            </Button>
-          )}
-          {messages.map((message) =>
-            message.kind !== "message" ? (
-              <Text
-                key={message.id}
-                style={[
-                  text.muted,
-                  { textAlign: "center", fontSize: 12, paddingVertical: 6 },
-                ]}
+        <ChatBackground>
+          <ScrollView
+            ref={scroll}
+            onScroll={(event) => {
+              const e = event.nativeEvent;
+              atBottom.current =
+                e.contentSize.height -
+                  e.contentOffset.y -
+                  e.layoutMeasurement.height <
+                100;
+            }}
+            scrollEventThrottle={100}
+            onContentSizeChange={() => {
+              if (atBottom.current)
+                scroll.current?.scrollToEnd({ animated: true });
+            }}
+            contentContainerStyle={{ padding: 18, gap: 12, flexGrow: 1 }}
+          >
+            {(visibleOlder ? visibleOlder.nextBefore : data.nextBefore) !=
+              null && (
+              <Button
+                variant="outline"
+                loading={loadingOlder}
+                onPress={() => void loadOlder()}
               >
-                {message.text}
-              </Text>
-            ) : (
-              <View
-                key={message.id}
-                style={{
-                  maxWidth: "88%",
-                  alignSelf: message.own ? "flex-end" : "flex-start",
-                  gap: 4,
-                }}
-              >
-                <View
-                  style={{
-                    padding: 14,
-                    borderRadius: 18,
-                    borderBottomRightRadius: message.own ? 4 : 18,
-                    backgroundColor: message.own ? c.coralBright : "#F1E7DE",
-                    gap: 6,
-                  }}
-                >
-                  {!message.own && (
-                    <Text
-                      style={{ color: c.teal, fontWeight: "700", fontSize: 12 }}
-                    >
-                      {message.sender.name}
-                      {message.sender.isOrganiser ? " · Organiser" : ""}
-                    </Text>
-                  )}
-                  <Text
-                    style={[
-                      text.body,
-                      { color: message.own ? c.white : c.charcoal },
-                    ]}
-                  >
-                    {message.pinned ? "Pinned announcement\n" : ""}
-                    {message.reply
-                      ? `${message.reply.name}: ${message.reply.text}\n\n`
-                      : ""}
-                    {message.text}
-                  </Text>
-                </View>
+                Load earlier messages
+              </Button>
+            )}
+            {messages.map((message) =>
+              message.kind !== "message" ? (
                 <Text
+                  key={message.id}
                   style={[
                     text.muted,
-                    {
-                      fontSize: 10,
-                      alignSelf: message.own ? "flex-end" : "flex-start",
-                    },
+                    { textAlign: "center", fontSize: 12, paddingVertical: 6 },
                   ]}
                 >
-                  {formatChatTime(message.createdAt)}
+                  {message.text}
                 </Text>
-                <GroupMessageTools
-                  groupId={id}
-                  message={message}
-                  organiser={data.isOrganiser}
-                  onReply={() => setReplyTo(message)}
-                />
-                {!message.own && (
+              ) : (
+                <View
+                  key={message.id}
+                  style={{
+                    maxWidth: "88%",
+                    alignSelf: message.own ? "flex-end" : "flex-start",
+                    gap: 4,
+                  }}
+                >
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Report message from ${message.sender.name}`}
-                    onPress={() =>
-                      router.push(
-                        `/safety?target=${message.sender.id}&group=${data.id}&groupMessage=${message.id}`,
-                      )
-                    }
-                    style={{ paddingVertical: 8 }}
+                    accessibilityLabel={`Message from ${message.sender.name}. ${message.text}. Tap for actions.`}
+                    disabled={!!message.deleted}
+                    onPress={() => setSelectedMessage(message)}
+                    onLongPress={() => setSelectedMessage(message)}
+                    style={{
+                      padding:
+                        message.attachment?.kind === "image" ? 4 : 14,
+                      borderRadius: 18,
+                      borderBottomRightRadius: message.own ? 4 : 18,
+                      backgroundColor: message.own ? c.coralBright : c.white,
+                      borderWidth: message.own ? 0 : 1,
+                      borderColor: c.line,
+                      gap: 6,
+                    }}
                   >
-                    <Text style={[text.muted, { fontSize: 11 }]}>
-                      Report message
-                    </Text>
+                    {!message.own && (
+                      <Text
+                        style={[
+                          { color: c.teal, fontWeight: "700", fontSize: 12 },
+                          message.attachment?.kind === "image" && {
+                            paddingHorizontal: 10,
+                            paddingTop: 6,
+                          },
+                        ]}
+                      >
+                        {message.sender.name}
+                        {message.sender.isOrganiser ? " · Organiser" : ""}
+                      </Text>
+                    )}
+                    {(message.pinned || !!message.reply) && (
+                      <Text
+                        style={[
+                          text.body,
+                          { color: message.own ? c.white : c.charcoal },
+                          message.attachment?.kind === "image" && {
+                            paddingHorizontal: 10,
+                            paddingTop: 6,
+                          },
+                        ]}
+                      >
+                        {message.pinned ? "Pinned announcement" : ""}
+                        {message.pinned && message.reply ? "\n" : ""}
+                        {message.reply
+                          ? `${message.reply.name}: ${message.reply.text}`
+                          : ""}
+                      </Text>
+                    )}
+                    {!!message.attachment && (
+                      <MessageAttachment
+                        attachment={message.attachment}
+                        own={message.own}
+                        onOpenPhoto={setViewing}
+                        onOpenFile={() => void openFile(message)}
+                        onLongPress={() => setSelectedMessage(message)}
+                      />
+                    )}
+                    {!!message.text && (
+                      <Text
+                        style={[
+                          text.body,
+                          { color: message.own ? c.white : c.charcoal },
+                          message.attachment?.kind === "image" && {
+                            paddingHorizontal: 10,
+                            paddingBottom: 6,
+                          },
+                        ]}
+                      >
+                        {message.text}
+                      </Text>
+                    )}
                   </Pressable>
-                )}
-              </View>
-            ),
-          )}
-        </ScrollView>
+                  <Text
+                    style={[
+                      text.muted,
+                      {
+                        fontSize: 10,
+                        alignSelf: message.own ? "flex-end" : "flex-start",
+                      },
+                    ]}
+                  >
+                    {formatChatTime(message.createdAt)}
+                  </Text>
+                  {!!message.reactions?.length && (
+                    <Text style={text.muted}>
+                      {message.reactions.map((r) => `${r.emoji} ${r.count}`).join("  ")}
+                    </Text>
+                  )}
+                  {!message.own && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Report message from ${message.sender.name}`}
+                      onPress={() =>
+                        router.push(
+                          `/safety?target=${message.sender.id}&group=${data.id}&groupMessage=${message.id}`,
+                        )
+                      }
+                      style={{ paddingVertical: 8 }}
+                    >
+                      <Text style={[text.muted, { fontSize: 11 }]}>
+                        Report message
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              ),
+            )}
+          </ScrollView>
+        </ChatBackground>
         {!!error && (
           <View style={{ paddingHorizontal: 16 }}>
             <Notice>{error}</Notice>
@@ -724,7 +808,7 @@ export default function PlanGroupChat() {
             <View style={{ padding: 10, gap: 5 }}>
               <Text style={text.label}>Reply to {replyTo.sender.name}</Text>
               <Text style={text.muted} numberOfLines={1}>
-                {replyTo.text}
+                {attachmentLabel(replyTo)}
               </Text>
               <IconButton
                 icon="close"
@@ -733,13 +817,17 @@ export default function PlanGroupChat() {
               />
             </View>
           )}
+          {data.canSend && <AttachTray picker={picker} />}
           {data.canSend ? (
             <View
               style={{ flexDirection: "row", alignItems: "flex-end", gap: 10 }}
             >
+              <AttachButton picker={picker} disabled={sending} />
               <TextInput
                 accessibilityLabel="Group message"
-                placeholder="Message the group…"
+                placeholder={
+                  picker.pending ? "Add a message…" : "Message the group…"
+                }
                 value={draft}
                 onChangeText={setDraft}
                 multiline
@@ -757,7 +845,7 @@ export default function PlanGroupChat() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Send group message"
-                disabled={!draft.trim() || sending}
+                disabled={(!draft.trim() && !picker.pending) || sending}
                 onPress={() => void send()}
                 style={{
                   width: 46,
@@ -765,7 +853,8 @@ export default function PlanGroupChat() {
                   borderRadius: 23,
                   alignItems: "center",
                   justifyContent: "center",
-                  backgroundColor: draft.trim() ? c.coralBright : "#DDCFC3",
+                  backgroundColor:
+                    draft.trim() || picker.pending ? c.coralBright : "#DDCFC3",
                 }}
               >
                 {sending ? (
@@ -784,6 +873,30 @@ export default function PlanGroupChat() {
           )}
         </View>
       </KeyboardAvoidingView>
+      <GroupMessageTools
+        groupId={id}
+        message={selectedMessage}
+        organiser={data.isOrganiser}
+        canSend={data.canSend}
+        onReply={setReplyTo}
+        onClose={() => setSelectedMessage(null)}
+        onChanged={async (message) => {
+          try {
+            if (visibleOlder?.messages.some((m) => m.id === message.id)) {
+              const page = await api<PlanGroupThread>(`/plan-groups/${id}?before=${message.sequence + 1}`);
+              const updated = page.messages.find((m) => m.id === message.id);
+              if (updated) setOlder((current) => current && current.visibilityKey === page.visibilityKey
+                ? { ...current, messages: current.messages.map((m) => m.id === updated.id ? updated : m) }
+                : current);
+            }
+            await query.refetch();
+          } catch {
+            setError("Your change was saved, but the message could not be refreshed. Please reopen the chat.");
+          }
+          void client.invalidateQueries({ queryKey: ["plan-groups"] });
+        }}
+      />
+      <PhotoViewer path={viewing} onClose={() => setViewing(null)} />
     </SafeAreaView>
   );
 }

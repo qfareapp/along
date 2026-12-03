@@ -1,5 +1,11 @@
 import nodemailer from "nodemailer";
 import { config } from "./config.js";
+export function emailConfigured() {
+  return !!(
+    config.SMTP_URL ||
+    (config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS)
+  );
+}
 export function emailTransport() {
   if (config.SMTP_URL) return nodemailer.createTransport(config.SMTP_URL);
   if (!config.SMTP_HOST || !config.SMTP_USER || !config.SMTP_PASS) return null;

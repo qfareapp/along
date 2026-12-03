@@ -31,6 +31,7 @@ import { useAlong } from "../store/useAlong";
 import { colors as c } from "../theme";
 import { demoMode } from "../services/api";
 import { LiveChatList, LiveConversation } from "./LiveChat";
+import { ChatBackground } from "../components/ChatBackground";
 
 export function ChatList() {
   return demoMode ? <PreviewChatList /> : <LiveChatList />;
@@ -191,72 +192,76 @@ function PreviewConversation() {
             </View>
           </View>
         )}
-        <ScrollView
-          ref={scroll}
-          onContentSizeChange={() =>
-            scroll.current?.scrollToEnd({ animated: true })
-          }
-          contentContainerStyle={{ padding: 19, paddingTop: 28 }}
-        >
-          <Text
-            style={{
-              textAlign: "center",
-              color: c.muted,
-              fontSize: 10,
-              marginBottom: 25,
-            }}
+        <ChatBackground>
+          <ScrollView
+            ref={scroll}
+            onContentSizeChange={() =>
+              scroll.current?.scrollToEnd({ animated: true })
+            }
+            contentContainerStyle={{ padding: 19, paddingTop: 28 }}
           >
-            YOU CONNECTED OVER COFFEE ☕
-          </Text>
-          {state.messages.map((msg) => (
-            <View
-              key={msg.id}
+            <Text
               style={{
-                flexDirection: "row",
-                alignItems: "flex-start",
-                alignSelf: msg.own ? "flex-end" : "flex-start",
-                maxWidth: "88%",
-                marginBottom: 20,
-                gap: 8,
+                textAlign: "center",
+                color: c.muted,
+                fontSize: 10,
+                marginBottom: 25,
               }}
             >
-              {!msg.own && <Avatar source={assets.ananya} size={30} />}
-              <View style={{ flexShrink: 1 }}>
-                <View
-                  style={{
-                    borderRadius: 20,
-                    borderBottomRightRadius: msg.own ? 5 : 20,
-                    borderTopLeftRadius: msg.own ? 20 : 5,
-                    paddingHorizontal: 16,
-                    paddingVertical: 13,
-                    backgroundColor: msg.own ? c.coralBright : "#F5E9DF",
-                  }}
-                >
-                  <Text
+              YOU CONNECTED OVER COFFEE ☕
+            </Text>
+            {state.messages.map((msg) => (
+              <View
+                key={msg.id}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "flex-start",
+                  alignSelf: msg.own ? "flex-end" : "flex-start",
+                  maxWidth: "88%",
+                  marginBottom: 20,
+                  gap: 8,
+                }}
+              >
+                {!msg.own && <Avatar source={assets.ananya} size={30} />}
+                <View style={{ flexShrink: 1 }}>
+                  <View
                     style={{
-                      color: msg.own ? "white" : c.charcoal,
-                      fontSize: 14,
-                      lineHeight: 21,
+                      borderRadius: 20,
+                      borderBottomRightRadius: msg.own ? 5 : 20,
+                      borderTopLeftRadius: msg.own ? 20 : 5,
+                      paddingHorizontal: 16,
+                      paddingVertical: 13,
+                      backgroundColor: msg.own ? c.coralBright : c.white,
+                      borderWidth: msg.own ? 0 : 1,
+                      borderColor: c.line,
                     }}
                   >
-                    {msg.text}
+                    <Text
+                      style={{
+                        color: msg.own ? "white" : c.charcoal,
+                        fontSize: 14,
+                        lineHeight: 21,
+                      }}
+                    >
+                      {msg.text}
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      fontSize: 9,
+                      color: c.muted,
+                      alignSelf: msg.own ? "flex-end" : "flex-start",
+                      marginTop: 6,
+                      paddingHorizontal: 6,
+                    }}
+                  >
+                    {msg.time}
                   </Text>
                 </View>
-                <Text
-                  style={{
-                    fontSize: 9,
-                    color: c.muted,
-                    alignSelf: msg.own ? "flex-end" : "flex-start",
-                    marginTop: 6,
-                    paddingHorizontal: 6,
-                  }}
-                >
-                  {msg.time}
-                </Text>
               </View>
-            </View>
-          ))}
-        </ScrollView>
+            ))}
+          </ScrollView>
+        </ChatBackground>
         <View
           style={{
             flexDirection: "row",

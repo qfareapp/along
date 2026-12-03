@@ -1,30 +1,25 @@
 import React, { useRef, useState } from "react";
 import DateTimeField from "../components/DateTimeField";
 import { adultBirthDateLimit, parseLocalDate } from "../components/dateTime";
-import { Pressable, Switch, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { Button, Field, Notice } from "../components/ui";
 import {
-  Button,
-  Field,
-  IconButton,
-  Logo,
-  Notice,
-  Screen,
-  text,
-} from "../components/ui";
-import { api, demoMode, storeSession } from "../services/api";
-import { useAlong } from "../store/useAlong";
+  AuthShell,
+  ConsentRow,
+  FormError,
+  OrDivider,
+  TextLink,
+} from "../components/AuthShell";
+import { api, demoMode } from "../services/api";
 import { colors as c } from "../theme";
-import { useOnboarding } from "../store/useOnboarding";
-import {
-  draftFromServer,
-  syncDraft,
-  type Completion,
-} from "../services/onboarding";
+import { finishMemberSignIn } from "../services/memberSignIn";
 import { useQueryClient } from "@tanstack/react-query";
+import EmailOtpLogin from "./EmailOtpLogin";
 
 const formSchema = z.object({
   email: z
@@ -45,13 +40,17 @@ const formSchema = z.object({
 });
 type Values = z.infer<typeof formSchema>;
 export default function Auth() {
+  const { method } = useLocalSearchParams<{ method?: string }>();
+  return method === "password" ? <PasswordAuth /> : <EmailOtpLogin />;
+}
+function PasswordAuth() {
   const params = useLocalSearchParams<{
     mode?: string;
     reason?: string;
     onboarding?: string;
   }>();
   const client = useQueryClient();
-  const [register, setRegister] = useState(params.mode === "register");
+  const register = false;
   const [step, setStep] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
@@ -70,7 +69,6 @@ export default function Auth() {
     trigger,
     getValues,
     clearErrors,
-    setValue,
     formState: { errors },
   } = useForm<Values>({
     resolver: zodResolver(formSchema),
@@ -79,8 +77,8 @@ export default function Auth() {
   const [busy, setBusy] = useState(false);
   const advancing = useRef(false);
   const titles = {
-    email: register ? "Let’s start with your email." : "Welcome back.",
-    password: register ? "Make it yours." : "Your password?",
+    email: register ? "Let’s start with your email." : "Welcome back",
+    password: register ? "Make it yours." : "Enter your password",
     name: "What should we call you?",
     birthDate: "When’s your birthday?",
   };
@@ -123,7 +121,9 @@ export default function Auth() {
   async function submit(values: Values) {
     setError("");
     if (register && !acceptedPolicies) {
-      setError("Please agree to the Terms and Community Guidelines before creating your account.");
+      setError(
+        "Please agree to the Terms and Community Guidelines before creating your account.",
+      );
       return;
     }
     const parsed = (
@@ -143,258 +143,186 @@ export default function Auth() {
         user: { name: string };
       }>(`/auth/${register ? "register" : "login"}`, {
         method: "POST",
-        body: JSON.stringify({ ...parsed.data, ...(register ? { acceptTerms: true } : {}) }),
+        body: JSON.stringify({
+          ...parsed.data,
+          ...(register ? { acceptTerms: true } : {}),
+        }),
       });
-      await storeSession(result.accessToken, result.refreshToken);
-      client.clear();
-      const draft = useOnboarding.getState().draft;
-      if (register && draft.completed) {
-        try {
-          await syncDraft(draft);
-        } catch {
-          /* The persisted draft is retried from the preview; registration has succeeded. */
-        }
-      } else {
-        useOnboarding.getState().reset();
-        try {
-          const value = await api<Completion>("/onboarding");
-          useOnboarding.getState().patch(draftFromServer(value));
-        } catch {
-          /* Profile reload offers retry after authentication. */
-        }
-      }
-      useAlong.getState().update({ name: result.user.name, welcomed: true });
-      router.replace(
-        useOnboarding.getState().draft.completed ? "/(tabs)" : "/onboarding",
-      );
+      await finishMemberSignIn(result, client, register);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to sign in.");
     }
   }
   return (
-    <Screen width="reading" contentStyle={{ flexGrow: 1 }}>
-      <View
-        style={{ flex: 1, width: "100%", maxWidth: 440, alignSelf: "center" }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 28,
-          }}
-        >
-          <IconButton icon="chevron-back" label="Back" onPress={back} />
-          <Logo />
-          <Text style={text.muted}>
-            {step + 1} of {steps.length}
-          </Text>
-        </View>
-        <View
-          accessibilityRole="progressbar"
-          accessibilityLabel={
-            register ? "Create account progress" : "Sign in progress"
-          }
-          accessibilityValue={{ min: 0, max: steps.length, now: step + 1 }}
-          style={{ flexDirection: "row", gap: 6, marginBottom: 36 }}
-        >
-          {steps.map((name, index) => (
-            <View
-              key={name}
-              style={{
-                height: 4,
-                borderRadius: 2,
-                flex: 1,
-                backgroundColor: index <= step ? c.teal : c.line,
-              }}
-            />
-          ))}
-        </View>
-        <Text
-          accessibilityRole="header"
-          style={[
-            text.title,
-            { fontSize: 30, lineHeight: 37, marginBottom: 12 },
-          ]}
-        >
-          {titles[fieldName]}
-        </Text>
-        <Text style={[text.muted, { marginBottom: 30 }]}>
-          {descriptions[fieldName]}
-        </Text>
-        {[fieldName].map((name) => {
-          return (
-            <Controller
-              key={name}
-              control={control}
-              name={name}
-              render={({ field: { value, onChange, onBlur } }) =>
-                name === "birthDate" ? (
-                  <DateTimeField
-                    label="Date of birth"
-                    mode="date"
-                    value={value}
-                    onChange={(value) => {
-                      onChange(value);
-                      clearErrors(name);
-                      setError("");
-                    }}
-                    onBlur={onBlur}
-                    maximumDate={adultBirthDateLimit()}
-                    error={errors[name]?.message}
-                  />
-                ) : (
-                  <Field
-                    label={
-                      {
-                        name: "First name",
-                        birthDate: "Date of birth",
-                        email: "Email address",
-                        password: "Password",
-                      }[name]
-                    }
-                    value={value}
-                    onChangeText={(value) => {
-                      onChange(value);
-                      clearErrors(name);
-                      setError("");
-                    }}
-                    onBlur={onBlur}
-                    placeholder={
-                      name === "email"
-                        ? "you@example.com"
-                        : name === "password"
-                          ? "At least 10 characters"
-                          : "Your first name"
-                    }
-                    autoCapitalize={name === "name" ? "words" : "none"}
-                    keyboardType={
-                      name === "email" ? "email-address" : "default"
-                    }
-                    secureTextEntry={name === "password" && !showPassword}
-                    editable={!busy}
-                    autoCorrect={false}
-                    autoComplete={
-                      name === "email"
-                        ? "email"
-                        : name === "password"
-                          ? register
-                            ? "new-password"
-                            : "current-password"
-                          : "given-name"
-                    }
-                    returnKeyType={lastStep ? "go" : "next"}
-                    onSubmitEditing={() => void next()}
-                    error={errors[name]?.message}
-                  />
-                )
-              }
-            />
-          );
-        })}
-        {fieldName === "password" && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              showPassword ? "Hide password" : "Show password"
-            }
-            onPress={() => setShowPassword(!showPassword)}
-            style={{
-              alignSelf: "flex-end",
-              minHeight: 44,
-              justifyContent: "center",
-              marginBottom: 12,
-            }}
+    <AuthShell
+      onBack={back}
+      step={[step + 1, steps.length]}
+      icon={
+        fieldName === "password"
+          ? "lock-closed-outline"
+          : "person-circle-outline"
+      }
+      title={titles[fieldName]}
+      subtitle={descriptions[fieldName]}
+      footer={
+        <>
+          {!register && (
+            <>
+              <OrDivider />
+              <Button
+                variant="outline"
+                icon="mail-outline"
+                disabled={busy}
+                onPress={() => router.push("/otp-login")}
+              >
+                Sign in with email code
+              </Button>
+            </>
+          )}
+          <TextLink
+            tone="coral"
+            disabled={busy}
+            onPress={() => router.replace("/auth")}
           >
-            <Text style={{ color: c.teal, fontWeight: "600" }}>
-              {showPassword ? "Hide password" : "Show password"}
-            </Text>
-          </Pressable>
-        )}
-        {error ? (
-          <Text
-            accessibilityRole="alert"
-            style={{ color: "#BA4034", marginBottom: 16 }}
-          >
-            {error}
-          </Text>
-        ) : null}
-        {register && lastStep && <View style={{ gap: 8, marginBottom: 16 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Switch accessibilityLabel="Agree to Terms and Community Guidelines" value={acceptedPolicies} onValueChange={setAcceptedPolicies} />
-            <Text style={[text.body, { flex: 1, fontSize: 13 }]}>I agree to the Terms and Community Guidelines and have read the Privacy Policy.</Text>
-          </View>
-          <Pressable accessibilityRole="link" onPress={() => router.push("/policies?section=terms")} style={{ paddingVertical: 10 }}><Text style={{ color: c.teal }}>Read Terms & Community Guidelines</Text></Pressable>
-        </View>}
-        <Button loading={busy} onPress={() => void next()}>
-          {lastStep ? (register ? "Create Account" : "Sign In") : "Continue"}
-        </Button>
-        <Pressable
-          accessibilityRole="button"
-          style={{ padding: 20 }}
-          disabled={busy}
-          onPress={() => {
-            setRegister(!register);
-            setStep(0);
-            setValue("password", "");
-            setShowPassword(false);
-            setAcceptedPolicies(false);
-            clearErrors();
-            setError("");
-          }}
-        >
-          <Text style={{ textAlign: "center", color: c.coralBright }}>
             {register
               ? "Already a member? Sign in"
               : "New here? Create an account"}
-          </Text>
-        </Pressable>
-        {demoMode && (
-          <Notice>
-            Sign in uses your connected server. You can also explore the design
-            preview without an account.
-          </Notice>
-        )}
-        {demoMode && (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.replace("/onboarding")}
-            style={{ padding: 16 }}
+          </TextLink>
+          {demoMode && (
+            <>
+              <Notice>
+                Sign in uses your connected server. You can also explore the
+                design preview without an account.
+              </Notice>
+              <TextLink onPress={() => router.replace("/onboarding")}>
+                Explore the preview
+              </TextLink>
+            </>
+          )}
+          <TextLink
+            tone="muted"
+            onPress={() => router.push("/policies?section=privacy")}
           >
-            <Text style={{ color: c.teal, textAlign: "center" }}>
-              Explore the preview
-            </Text>
-          </Pressable>
-        )}
-        <Pressable accessibilityRole="link" onPress={() => router.push("/policies?section=privacy")} style={{ paddingVertical: 12 }}>
-          <Text style={[text.muted, { textAlign: "center", fontSize: 12 }]}>Privacy Policy</Text>
-        </Pressable>
-        {register && lastStep && (
-          <Pressable
-            accessibilityRole="link"
-            onPress={() => router.push("/policies")}
-            style={{ paddingVertical: 16 }}
-          >
-            <Text style={[text.muted, { textAlign: "center", fontSize: 12 }]}>
-              By creating an account, you agree to our Terms & Community
-              Guidelines.
-            </Text>
-          </Pressable>
-        )}
-        <Text
-          style={[
-            text.muted,
-            {
-              textAlign: "center",
-              fontSize: 11,
-              marginTop: "auto",
-              paddingTop: 24,
-            },
-          ]}
+            Privacy Policy
+          </TextLink>
+        </>
+      }
+    >
+      <Controller
+        key={fieldName}
+        control={control}
+        name={fieldName}
+        render={({ field: { value, onChange, onBlur } }) =>
+          fieldName === "birthDate" ? (
+            <DateTimeField
+              label="Date of birth"
+              mode="date"
+              value={value}
+              onChange={(value) => {
+                onChange(value);
+                clearErrors(fieldName);
+                setError("");
+              }}
+              onBlur={onBlur}
+              maximumDate={adultBirthDateLimit()}
+              error={errors[fieldName]?.message}
+            />
+          ) : (
+            <Field
+              label={
+                {
+                  name: "First name",
+                  birthDate: "Date of birth",
+                  email: "Email address",
+                  password: "Password",
+                }[fieldName]
+              }
+              icon={
+                fieldName === "email"
+                  ? "mail-outline"
+                  : fieldName === "password"
+                    ? "lock-closed-outline"
+                    : "person-outline"
+              }
+              trailing={
+                fieldName === "password" ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      showPassword ? "Hide password" : "Show password"
+                    }
+                    onPress={() => setShowPassword(!showPassword)}
+                    hitSlop={6}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Ionicons
+                      name={showPassword ? "eye-off-outline" : "eye-outline"}
+                      size={20}
+                      color={c.muted}
+                    />
+                  </Pressable>
+                ) : undefined
+              }
+              value={value}
+              onChangeText={(value) => {
+                onChange(value);
+                clearErrors(fieldName);
+                setError("");
+              }}
+              onBlur={onBlur}
+              placeholder={
+                fieldName === "email"
+                  ? "you@example.com"
+                  : fieldName === "password"
+                    ? "At least 10 characters"
+                    : "Your first name"
+              }
+              autoCapitalize={fieldName === "name" ? "words" : "none"}
+              keyboardType={fieldName === "email" ? "email-address" : "default"}
+              secureTextEntry={fieldName === "password" && !showPassword}
+              editable={!busy}
+              autoCorrect={false}
+              autoFocus={step > 0}
+              autoComplete={
+                fieldName === "email"
+                  ? "email"
+                  : fieldName === "password"
+                    ? register
+                      ? "new-password"
+                      : "current-password"
+                    : "given-name"
+              }
+              returnKeyType={lastStep ? "go" : "next"}
+              onSubmitEditing={() => void next()}
+              error={errors[fieldName]?.message}
+            />
+          )
+        }
+      />
+      {!register && (
+        <View
+          style={{ alignItems: "flex-end", marginTop: -10, marginBottom: 6 }}
         >
-          Adults 18+ only. Be kind. Respect every boundary.
-        </Text>
-      </View>
-    </Screen>
+          <TextLink
+            disabled={busy}
+            onPress={() => router.push("/recover-password")}
+          >
+            Forgot password?
+          </TextLink>
+        </View>
+      )}
+      <FormError>{error}</FormError>
+      {register && lastStep && (
+        <ConsentRow value={acceptedPolicies} onChange={setAcceptedPolicies} />
+      )}
+      <Button loading={busy} onPress={() => void next()}>
+        {lastStep ? (register ? "Create Account" : "Sign In") : "Continue"}
+      </Button>
+    </AuthShell>
   );
 }

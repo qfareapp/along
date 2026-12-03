@@ -11,6 +11,10 @@ import { APP_MAX_WIDTH } from "../components/layout";
 import ScreenProtection from "../components/ScreenProtection";
 import { PushNotifications } from "../services/pushNotifications";
 import { AirportLifecycle } from "../components/AirportLifecycle";
+import {
+  AppErrorBoundary,
+  ErrorReporting,
+} from "../components/AppErrorBoundary";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 30000 } },
@@ -26,43 +30,46 @@ export default function RootLayout() {
     return () => sub.remove();
   }, []);
   return (
-    <QueryClientProvider client={queryClient}>
-      <SafeAreaProvider>
-        <ScreenProtection />
-        <AccountSync />
-        <PushNotifications />
-        <AirportLifecycle />
-        <StatusBar style="dark" />
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: colors.ivory,
-            alignItems: "center",
-          }}
-        >
-          <View testID="app-shell" style={styles.app}>
-            <Stack
-              screenOptions={{
-                headerShown: false,
-                contentStyle: { backgroundColor: colors.ivory },
-                animation: reducedMotion ? "none" : "slide_from_right",
-              }}
-            >
-              <Stack.Screen name="index" />
-              <Stack.Screen name="(tabs)" />
-              <Stack.Screen
-                name="match"
-                options={{
-                  presentation: "modal",
-                  animation: "fade_from_bottom",
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <ErrorReporting />
+        <SafeAreaProvider>
+          <ScreenProtection />
+          <AccountSync />
+          <PushNotifications />
+          <AirportLifecycle />
+          <StatusBar style="dark" />
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: colors.ivory,
+              alignItems: "center",
+            }}
+          >
+            <View testID="app-shell" style={styles.app}>
+              <Stack
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: colors.ivory },
+                  animation: reducedMotion ? "none" : "slide_from_right",
                 }}
-              />
-            </Stack>
-            <MatchCelebration />
+              >
+                <Stack.Screen name="index" />
+                <Stack.Screen name="(tabs)" />
+                <Stack.Screen
+                  name="match"
+                  options={{
+                    presentation: "modal",
+                    animation: "fade_from_bottom",
+                  }}
+                />
+              </Stack>
+              <MatchCelebration />
+            </View>
           </View>
-        </View>
-      </SafeAreaProvider>
-    </QueryClientProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 }
 const styles = StyleSheet.create({

@@ -92,7 +92,7 @@ export function AirportLifecycle() {
       await client.invalidateQueries({ queryKey: ["airport-notices"] });
       await client.invalidateQueries({ queryKey: ["conversations"] });
       if (openChat && update.conversationId)
-        router.push(`/chat?id=${update.conversationId}`);
+        router.push(`/conversation?id=${update.conversationId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Please try again.");
     } finally {

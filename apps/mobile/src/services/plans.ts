@@ -15,12 +15,14 @@ export type PlanCategory = {
   icon?: string;
   coverAssetKey?: string;
   coverImageUrl?: string;
+  displayOrder?: number;
   liveCount: number;
   ownPastCount?: number;
   ownManagedCount?: number;
 };
 export type PlanRecord = {
   communityId?: string | null;
+  communityName?: string | null;
   participationPolicy?: "approval" | "open";
   audience?: PlanAudience | null;
   privatePlan?: boolean;

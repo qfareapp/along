@@ -118,7 +118,7 @@ test("provider failure remains queued and a later retry removes the key", async 
 test("public deletion requires confirmation and credentials, blocks cross-origin forms and supports suspended members", async () => {
   const page = await request(app).get("/delete-account");
   assert.equal(page.status, 200);
-  assert.match(page.text, /thousandshare\.1k@gmail\.com/);
+  assert.match(page.text, /connect@stayalong\.in/);
   assert.match(page.text, /method="post"/);
   assert.equal((await request(app).post("/delete-account").type("form").send({ email: "leaving@example.test", password })).status, 400);
   assert.equal((await request(app).post("/delete-account").set("Origin", "https://unrelated.example").type("form").send({ email: "leaving@example.test", password, confirm: "yes" })).status, 403);

@@ -45,6 +45,7 @@ try {
   for (const width of [390, 820]) {
     const context = await browser.newContext({
       viewport: { width, height: 1000 },
+      reducedMotion: "reduce",
     });
     await context.addInitScript(() =>
       localStorage.setItem(
@@ -158,6 +159,8 @@ try {
         )
           return data([]);
         if (path === "/conversations") return data([]);
+        if (path === "/conversations/inbox")
+          return data({ items: [], nextCursor: null, totalUnread: 0 });
         return data([]);
       }
       if (url.origin !== origin) return route.abort();
@@ -168,6 +171,9 @@ try {
       .getByRole("button", { name: "Open Along Communities", exact: true })
       .click();
     await page.getByText("Find your people", { exact: true }).waitFor();
+    await page
+      .getByRole("button", { name: "Open #TravelAlong", exact: true })
+      .waitFor();
     assert.equal(
       await page.getByRole("button", { name: /^Open #.*Along/ }).count(),
       6,

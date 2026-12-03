@@ -1,9 +1,7 @@
 import React, { useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Image,
   KeyboardAvoidingView,
-  Linking,
   Modal,
   Platform,
   Pressable,
@@ -22,8 +20,6 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { useQueryClient } from "@tanstack/react-query";
-import * as DocumentPicker from "expo-document-picker";
-import * as ImagePicker from "expo-image-picker";
 import {
   Button,
   card,
@@ -37,13 +33,14 @@ import {
   useKeyboardVisible,
 } from "../components/ui";
 import { MemberPhoto } from "./LiveDiscover";
+import { api } from "../services/api";
 import {
   attachmentLabel,
   attachmentUrl,
   formatChatTime,
-  formatFileSize,
   sendChatAttachment,
   sendChatMessage,
+  newChatSubmissionId,
   type ChatMessage,
   type OutgoingAttachment,
   unmatch,
@@ -58,6 +55,15 @@ import { useAppLayout } from "../components/layout";
 import { ChatPlay, ChatPlayButton } from "./ChatPlay";
 import { useMomentTray } from "../services/social";
 import { PlanGroupList } from "./PlanGroupChat";
+import { ChatBackground } from "../components/ChatBackground";
+import {
+  AttachButton,
+  AttachTray,
+  MessageAttachment,
+  openDownload,
+  PhotoViewer,
+  useAttachmentPicker,
+} from "../components/ChatAttachments";
 import { usePlanGroups } from "../services/planGroups";
 
 type ChatView = "direct" | "groups";
@@ -79,7 +85,7 @@ export function LiveChatList() {
   const rows = query.data ?? [];
   const fresh = rows.filter((r) => !r.lastMessage);
   const threads = rows.filter((r) => r.lastMessage);
-  const directUnread = rows.reduce((sum, r) => sum + (r.unread || 0), 0);
+  const directUnread = query.totalUnread;
   const groupUnread = (groups.data ?? []).reduce(
     (sum, g) => sum + (g.unread || 0),
     0,
@@ -207,6 +213,15 @@ export function LiveChatList() {
           ))}
         </>
       )}
+      {view === "direct" && !query.error && query.hasNextPage && (
+        <Button
+          variant="outline"
+          loading={query.isFetchingNextPage}
+          onPress={() => void query.fetchNextPage()}
+        >
+          More conversations
+        </Button>
+      )}
     </Screen>
   );
 }
@@ -285,20 +300,45 @@ export function LiveConversation({ id }: { id?: string }) {
   const thread = useThread(id);
   const client = useQueryClient();
   const [message, setMessage] = useState("");
+  const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [options, setOptions] = useState(false);
   const [playOpen, setPlayOpen] = useState(false);
   const [confirmUnmatch, setConfirmUnmatch] = useState(false);
-  const [attachMenu, setAttachMenu] = useState(false);
-  const [pending, setPending] = useState<OutgoingAttachment | null>(null);
+  const picker = useAttachmentPicker(setError);
+  const { pending, setPending } = picker;
   const [viewing, setViewing] = useState<string | null>(null);
+  const submission = useRef<{
+    text: string;
+    attachment: OutgoingAttachment | null;
+    clientId: string;
+    replyTo?: string;
+  } | null>(null);
+  const [history, setHistory] = useState<{
+    id: string;
+    messages: ChatMessage[];
+    next: string | null;
+  } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const keepScroll = useRef(false);
   const scroll = useRef<ScrollViewInstance>(null);
   const keyboard = useKeyboardVisible();
   // Home-indicator space is only needed while the keyboard is closed.
   const insets = useSafeAreaInsets();
   const bottom = keyboard ? 0 : insets.bottom;
-  const data = thread.data;
+  const data = thread.error ? undefined : thread.data;
+  const older = history?.id === id ? history : null;
+  const allMessages = [
+    ...new Map(
+      [...(older?.messages ?? []), ...(data?.messages ?? [])].map((m) => [
+        m.id,
+        m,
+      ]),
+    ).values(),
+  ].sort((a, b) => a.id.localeCompare(b.id));
 
   if (!data)
     return (
@@ -321,81 +361,11 @@ export function LiveConversation({ id }: { id?: string }) {
       </Screen>
     );
 
-  async function pickPhoto(camera: boolean) {
-    setAttachMenu(false);
-    setError("");
-    try {
-      if (camera) {
-        const permission = await ImagePicker.requestCameraPermissionsAsync();
-        if (!permission.granted)
-          throw new Error("Allow camera access in Settings to take a photo.");
-      }
-      const options: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ["images"],
-        quality: 0.85,
-      };
-      const result = camera
-        ? await ImagePicker.launchCameraAsync(options)
-        : await ImagePicker.launchImageLibraryAsync(options);
-      if (result.canceled) return;
-      const photo = result.assets[0];
-      if (photo.fileSize && photo.fileSize > 30 * 1024 * 1024)
-        throw new Error(
-          "Choose a source photo up to 30 MB. It will be compressed automatically.",
-        );
-      setPending({
-        kind: "image",
-        uri: photo.uri,
-        name: photo.fileName ?? "photo.jpg",
-        mimeType: photo.mimeType ?? "image/jpeg",
-        size: photo.fileSize,
-        file: photo.file,
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't open your photos.");
-    }
-  }
-  async function pickFile() {
-    setAttachMenu(false);
-    setError("");
-    try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          "application/pdf",
-          "text/plain",
-          "text/csv",
-          "application/msword",
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          "application/vnd.ms-excel",
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          "application/vnd.ms-powerpoint",
-          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        ],
-        copyToCacheDirectory: true,
-      });
-      if (result.canceled) return;
-      const doc = result.assets[0];
-      if (doc.size && doc.size > 20 * 1024 * 1024)
-        throw new Error("Choose a file up to 20 MB.");
-      setPending({
-        kind: "file",
-        uri: doc.uri,
-        name: doc.name,
-        mimeType: doc.mimeType ?? "application/octet-stream",
-        size: doc.size,
-        file: doc.file,
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't open your files.");
-    }
-  }
   async function openFile(msg: ChatMessage) {
     if (!data) return;
     setError("");
     try {
-      const url = await attachmentUrl(data.id, msg.id);
-      if (Platform.OS === "web") window.open(url, "_blank", "noopener");
-      else await Linking.openURL(url);
+      await openDownload(await attachmentUrl(data.id, msg.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't open this file.");
     }
@@ -405,10 +375,28 @@ export function LiveConversation({ id }: { id?: string }) {
     if ((!body && !pending) || sending || !data) return;
     setSending(true);
     setError("");
+    if (
+      !submission.current ||
+      submission.current.text !== body ||
+      submission.current.attachment !== pending ||
+      submission.current.replyTo !== replyingTo?.id
+    )
+      submission.current = {
+        text: body,
+        attachment: pending,
+        replyTo: replyingTo?.id,
+        clientId: newChatSubmissionId(),
+      };
     try {
       const sent = pending
-        ? await sendChatAttachment(data.id, pending, body)
-        : await sendChatMessage(data.id, body);
+        ? await sendChatAttachment(
+            data.id,
+            pending,
+            body,
+            submission.current.clientId,
+            submission.current.replyTo,
+          )
+        : await sendChatMessage(data.id, body, submission.current.clientId, submission.current.replyTo);
       client.setQueryData<ConversationThread>(["conversation", data.id], (t) =>
         t && !t.messages.some((m) => m.id === sent.id)
           ? { ...t, messages: [...t.messages, sent] }
@@ -416,6 +404,8 @@ export function LiveConversation({ id }: { id?: string }) {
       );
       setMessage("");
       setPending(null);
+      setReplyingTo(null);
+      submission.current = null;
       void client.invalidateQueries({ queryKey: ["conversations"] });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Message not sent. Try again.");
@@ -423,7 +413,49 @@ export function LiveConversation({ id }: { id?: string }) {
       setSending(false);
     }
   }
-  const lastOwn = [...data.messages].reverse().find((m) => m.own);
+  async function deleteMessage() {
+    if (!data || !selectedMessage || sending) return;
+    setSending(true);
+    try {
+      const deleted = await api<ChatMessage>(`/conversations/${data.id}/messages/${selectedMessage.id}`, { method: "DELETE" });
+      client.setQueryData<ConversationThread>(["conversation", data.id], (t) => t ? { ...t, messages: t.messages.map((m) => m.id === deleted.id ? deleted : m) } : t);
+      setHistory((h) => h ? { ...h, messages: h.messages.map((m) => m.id === deleted.id ? deleted : m) } : h);
+      if (replyingTo?.id === deleted.id) setReplyingTo(null);
+      setSelectedMessage(null);
+      setConfirmDelete(false);
+      void client.invalidateQueries({ queryKey: ["conversations"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete the message.");
+    } finally { setSending(false); }
+  }
+  async function loadOlder() {
+    const before = older ? older.next : data?.nextBefore;
+    if (!data || !before || loadingOlder) return;
+    setLoadingOlder(true);
+    setError("");
+    keepScroll.current = true;
+    try {
+      const page = await api<ConversationThread>(
+        `/conversations/${data.id}?before=${before}`,
+      );
+      setHistory((current) => ({
+        id: data.id,
+        messages: [
+          ...page.messages,
+          ...(current?.id === data.id ? current.messages : []),
+          ...data.messages,
+        ],
+        next: page.nextBefore ?? null,
+      }));
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Could not load earlier messages.",
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+  const lastOwn = [...allMessages].reverse().find((m) => m.own);
   const member = data.member;
 
   return (
@@ -560,345 +592,217 @@ export function LiveConversation({ id }: { id?: string }) {
             )}
           </View>
         )}
-        <ScrollView
-          ref={scroll}
-          onContentSizeChange={() =>
-            scroll.current?.scrollToEnd({ animated: true })
-          }
-          contentContainerStyle={{ padding: 19, paddingTop: 24, flexGrow: 1 }}
-        >
-          {!data.messages.length ? (
-            <View style={s.intro}>
-              <View style={s.introHeart}>
-                <Ionicons name="heart" size={26} color={c.white} />
-              </View>
-              <Text style={[text.title, { fontSize: 22, textAlign: "center" }]}>
-                {data.activityConnection
-                  ? `A shared plan with ${member.name}`
-                  : `You matched with ${member.name}!`}
-              </Text>
-              <Text style={[text.muted, { textAlign: "center" }]}>
-                Break the ice. Plans are more fun with a little hello first.
-              </Text>
-              {data.canSend && (
-                <View style={s.starters}>
-                  {STARTERS.map((v) => (
-                    <Pressable
-                      key={v}
-                      accessibilityRole="button"
-                      disabled={sending}
-                      onPress={() => void send(v)}
-                      style={({ pressed }) => [
-                        s.starter,
-                        pressed && { opacity: 0.6 },
-                      ]}
-                    >
-                      <Text style={{ color: c.teal, fontSize: 13 }}>{v}</Text>
-                    </Pressable>
-                  ))}
+        <ChatBackground>
+          <ScrollView
+            ref={scroll}
+            onContentSizeChange={() => {
+              if (!keepScroll.current)
+                scroll.current?.scrollToEnd({ animated: true });
+              keepScroll.current = false;
+            }}
+            contentContainerStyle={{ padding: 19, paddingTop: 24, flexGrow: 1 }}
+          >
+            {!!(older ? older.next : data.nextBefore) && (
+              <Button
+                variant="outline"
+                loading={loadingOlder}
+                onPress={() => void loadOlder()}
+              >
+                Earlier messages
+              </Button>
+            )}
+            {!allMessages.length ? (
+              <View style={s.intro}>
+                <View style={s.introHeart}>
+                  <Ionicons name="heart" size={26} color={c.white} />
                 </View>
-              )}
-            </View>
-          ) : (
-            <>
-              <Text style={s.dayNote}>
-                {data.activityConnection ? "SHARED PLAN" : "YOU MATCHED"} ·{" "}
-                {formatChatTime(data.matchedAt).toUpperCase()}
-              </Text>
-              {data.messages.map((msg) => (
-                <View
-                  key={msg.id}
-                  style={[
-                    s.bubbleRow,
-                    {
-                      alignSelf: msg.own ? "flex-end" : "flex-start",
-                      maxWidth: Math.min(560, layout.width * 0.86),
-                    },
-                  ]}
-                >
-                  {!msg.own && (
-                    <MemberPhoto
-                      id={member.photoId ?? undefined}
-                      style={s.bubbleAvatar}
-                    />
-                  )}
-                  <View style={{ flexShrink: 1 }}>
-                    <View
-                      style={[
-                        s.bubble,
-                        msg.own
-                          ? {
-                              backgroundColor: c.coralBright,
-                              borderBottomRightRadius: 5,
-                            }
-                          : {
-                              backgroundColor: "#F5E9DF",
-                              borderTopLeftRadius: 5,
-                            },
-                        msg.attachment?.kind === "image" && s.imageBubble,
-                      ]}
-                    >
-                      {msg.attachment?.kind === "image" && (
-                        <Pressable
-                          accessibilityRole="imagebutton"
-                          accessibilityLabel="Open photo"
-                          onPress={() => setViewing(msg.attachment!.path)}
-                        >
-                          <MemberPhoto
-                            path={msg.attachment.path}
-                            style={s.photo}
+                <Text style={[text.title, { fontSize: 22, textAlign: "center" }]}>
+                  {data.activityConnection
+                    ? `A shared plan with ${member.name}`
+                    : `You matched with ${member.name}!`}
+                </Text>
+                <Text style={[text.muted, { textAlign: "center" }]}>
+                  Break the ice. Plans are more fun with a little hello first.
+                </Text>
+                {data.canSend && (
+                  <View style={s.starters}>
+                    {STARTERS.map((v) => (
+                      <Pressable
+                        key={v}
+                        accessibilityRole="button"
+                        disabled={sending}
+                        onPress={() => void send(v)}
+                        style={({ pressed }) => [
+                          s.starter,
+                          pressed && { opacity: 0.6 },
+                        ]}
+                      >
+                        <Text style={{ color: c.teal, fontSize: 13 }}>{v}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </View>
+            ) : (
+              <>
+                <Text style={s.dayNote}>
+                  {data.activityConnection ? "SHARED PLAN" : "YOU MATCHED"} ·{" "}
+                  {formatChatTime(data.matchedAt).toUpperCase()}
+                </Text>
+                {allMessages.map((msg) => (
+                  <View
+                    key={msg.id}
+                    style={[
+                      s.bubbleRow,
+                      {
+                        alignSelf: msg.own ? "flex-end" : "flex-start",
+                        maxWidth: Math.min(560, layout.width * 0.86),
+                      },
+                    ]}
+                  >
+                    {!msg.own && (
+                      <MemberPhoto
+                        id={member.photoId ?? undefined}
+                        style={s.bubbleAvatar}
+                      />
+                    )}
+                    <View style={{ flexShrink: 1 }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={msg.deleted ? "Deleted message" : "Message actions"}
+                        disabled={!!msg.deleted || !!msg.gameEvent}
+                        onPress={() => { setSelectedMessage(msg); setConfirmDelete(false); }}
+                        onLongPress={() => { setSelectedMessage(msg); setConfirmDelete(false); }}
+                        style={[
+                          s.bubble,
+                          msg.own
+                            ? {
+                                backgroundColor: c.coralBright,
+                                borderBottomRightRadius: 5,
+                              }
+                            : {
+                                backgroundColor: c.white,
+                                borderWidth: 1,
+                                borderColor: c.line,
+                                borderTopLeftRadius: 5,
+                              },
+                          msg.attachment?.kind === "image" && s.imageBubble,
+                        ]}
+                      >
+                        {!!msg.replyToId && (
+                          <Text numberOfLines={2} style={{ color: msg.own ? c.white : c.teal, fontSize: 12, marginBottom: 6 }}>
+                            ↪ {(() => { const original = allMessages.find((m) => m.id === msg.replyToId); return original ? attachmentLabel(original) : "Earlier message"; })()}
+                          </Text>
+                        )}
+                        {!!msg.attachment && (
+                          <MessageAttachment
+                            attachment={msg.attachment}
+                            own={msg.own}
+                            onOpenPhoto={setViewing}
+                            onOpenFile={() => void openFile(msg)}
+                            onLongPress={() => {
+                              setSelectedMessage(msg);
+                              setConfirmDelete(false);
+                            }}
                           />
-                        </Pressable>
-                      )}
-                      {msg.attachment?.kind === "file" && (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Open ${msg.attachment.name}`}
-                          onPress={() => void openFile(msg)}
-                          style={({ pressed }) => [
-                            s.fileCard,
-                            msg.own && {
-                              backgroundColor: "rgba(255,255,255,0.18)",
-                            },
-                            pressed && { opacity: 0.7 },
-                          ]}
-                        >
-                          <View
+                        )}
+                        {!!msg.text && (
+                          <Text
                             style={[
-                              s.fileIcon,
-                              msg.own && { backgroundColor: c.white },
+                              {
+                                color: msg.own ? c.white : c.charcoal,
+                                fontSize: 14,
+                                lineHeight: 21,
+                              },
+                              msg.attachment?.kind === "image" && {
+                                paddingHorizontal: 10,
+                                paddingTop: 8,
+                                paddingBottom: 4,
+                              },
+                              msg.attachment?.kind === "file" && { marginTop: 8 },
                             ]}
                           >
-                            <Ionicons
-                              name="document-text"
-                              size={20}
-                              color={c.coralBright}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                s.fileName,
-                                { color: msg.own ? c.white : c.charcoal },
-                              ]}
-                            >
-                              {msg.attachment.name}
-                            </Text>
+                            {msg.text}
+                          </Text>
+                        )}
+                        {!!msg.socialMomentId && (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Open shared Moment"
+                            onPress={() =>
+                              router.push(`/moment?id=${msg.socialMomentId}`)
+                            }
+                            style={{ paddingVertical: 10 }}
+                          >
                             <Text
                               style={{
-                                fontSize: 11,
-                                color: msg.own
-                                  ? "rgba(255,255,255,0.8)"
-                                  : c.muted,
+                                color: msg.own ? c.white : c.teal,
+                                textDecorationLine: "underline",
                               }}
                             >
-                              {formatFileSize(msg.attachment.size)} · Tap to
-                              open
+                              Open Moment · available for 24 hours
                             </Text>
-                          </View>
-                          <Ionicons
-                            name="download-outline"
-                            size={18}
-                            color={msg.own ? c.white : c.teal}
-                          />
-                        </Pressable>
-                      )}
-                      {!!msg.text && (
-                        <Text
-                          style={[
-                            {
-                              color: msg.own ? c.white : c.charcoal,
-                              fontSize: 14,
-                              lineHeight: 21,
-                            },
-                            msg.attachment?.kind === "image" && {
-                              paddingHorizontal: 10,
-                              paddingTop: 8,
-                              paddingBottom: 4,
-                            },
-                            msg.attachment?.kind === "file" && { marginTop: 8 },
-                          ]}
-                        >
-                          {msg.text}
-                        </Text>
-                      )}
-                      {!!msg.socialMomentId && (
+                          </Pressable>
+                        )}
+                      </Pressable>
+                      <Text
+                        style={[
+                          s.meta,
+                          { alignSelf: msg.own ? "flex-end" : "flex-start" },
+                        ]}
+                      >
+                        {formatChatTime(msg.createdAt)}
+                        {msg.id === lastOwn?.id && msg.readAt ? " · Seen" : ""}
+                      </Text>
+                      {!msg.own && (
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel="Open shared Moment"
+                          accessibilityLabel="Report this message"
                           onPress={() =>
-                            router.push(`/moment?id=${msg.socialMomentId}`)
+                            router.push(
+                              `/safety?target=${member.id}&conversation=${data.id}&message=${msg.id}`,
+                            )
                           }
-                          style={{ paddingVertical: 10 }}
+                          style={{ paddingVertical: 8 }}
                         >
-                          <Text
-                            style={{
-                              color: msg.own ? c.white : c.teal,
-                              textDecorationLine: "underline",
-                            }}
-                          >
-                            Open Moment · available for 24 hours
+                          <Text style={[text.muted, { fontSize: 11 }]}>
+                            Report message
                           </Text>
                         </Pressable>
                       )}
                     </View>
-                    <Text
-                      style={[
-                        s.meta,
-                        { alignSelf: msg.own ? "flex-end" : "flex-start" },
-                      ]}
-                    >
-                      {formatChatTime(msg.createdAt)}
-                      {msg.id === lastOwn?.id && msg.readAt ? " · Seen" : ""}
-                    </Text>
-                    {!msg.own && (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Report this message"
-                        onPress={() =>
-                          router.push(
-                            `/safety?target=${member.id}&conversation=${data.id}&message=${msg.id}`,
-                          )
-                        }
-                        style={{ paddingVertical: 8 }}
-                      >
-                        <Text style={[text.muted, { fontSize: 11 }]}>
-                          Report message
-                        </Text>
-                      </Pressable>
-                    )}
                   </View>
-                </View>
-              ))}
-            </>
-          )}
-          <ChatPlay
-            conversationId={data.id}
-            canSend={data.canSend}
-            name={member.name}
-            open={playOpen}
-            onOpen={() => setPlayOpen(true)}
-            onClose={() => setPlayOpen(false)}
-          />
-        </ScrollView>
+                ))}
+              </>
+            )}
+            <ChatPlay
+              conversationId={data.id}
+              canSend={data.canSend}
+              name={member.name}
+              open={playOpen}
+              onOpen={() => setPlayOpen(true)}
+              onClose={() => setPlayOpen(false)}
+            />
+          </ScrollView>
+        </ChatBackground>
         {!!error && (
           <Text accessibilityRole="alert" style={s.error}>
             {error}
           </Text>
         )}
-        {data.canSend && (attachMenu || pending) && (
-          <View style={s.tray}>
-            {pending ? (
-              <View style={s.pending}>
-                {pending.kind === "image" ? (
-                  <Image source={{ uri: pending.uri }} style={s.pendingThumb} />
-                ) : (
-                  <View style={[s.fileIcon, { width: 46, height: 46 }]}>
-                    <Ionicons
-                      name="document-text"
-                      size={22}
-                      color={c.coralBright}
-                    />
-                  </View>
-                )}
-                <View style={{ flex: 1 }}>
-                  <Text numberOfLines={1} style={text.label}>
-                    {pending.kind === "image" ? "Photo" : pending.name}
-                  </Text>
-                  <Text style={[text.muted, { fontSize: 12 }]}>
-                    {pending.size ? `${formatFileSize(pending.size)} · ` : ""}
-                    Add a message or tap send
-                  </Text>
-                </View>
-                <IconButton
-                  icon="close-circle"
-                  label="Remove attachment"
-                  color={c.muted}
-                  onPress={() => setPending(null)}
-                />
-              </View>
-            ) : (
-              <View style={[s.row, { gap: 10 }]}>
-                {(
-                  [
-                    {
-                      label: "Photos",
-                      icon: "images",
-                      color: c.coralBright,
-                      onPress: () => void pickPhoto(false),
-                    },
-                    ...(Platform.OS === "web"
-                      ? []
-                      : [
-                          {
-                            label: "Camera",
-                            icon: "camera",
-                            color: c.teal,
-                            onPress: () => void pickPhoto(true),
-                          } as const,
-                        ]),
-                    {
-                      label: "File",
-                      icon: "document-text",
-                      color: c.green,
-                      onPress: () => void pickFile(),
-                    },
-                  ] as const
-                ).map((option) => (
-                  <Pressable
-                    key={option.label}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Attach from ${option.label}`}
-                    onPress={option.onPress}
-                    style={({ pressed }) => [
-                      s.attachOption,
-                      pressed && { opacity: 0.7 },
-                    ]}
-                  >
-                    <View
-                      style={[
-                        s.attachIcon,
-                        { backgroundColor: option.color + "1A" },
-                      ]}
-                    >
-                      <Ionicons
-                        name={option.icon}
-                        size={20}
-                        color={option.color}
-                      />
-                    </View>
-                    <Text style={s.attachLabel}>{option.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
+        {data.canSend && <AttachTray picker={picker} />}
+        {data.canSend && replyingTo && (
+          <View style={[s.pending, { paddingHorizontal: 16, paddingVertical: 8 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={text.label}>Replying to {replyingTo.own ? "yourself" : member.name}</Text>
+              <Text numberOfLines={1} style={text.muted}>{attachmentLabel(replyingTo)}</Text>
+            </View>
+            <IconButton icon="close-circle" label="Cancel reply" onPress={() => setReplyingTo(null)} />
           </View>
         )}
         {data.canSend ? (
           <View style={[s.composer, { paddingBottom: 12 + bottom }]}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                attachMenu
-                  ? "Close attachment options"
-                  : "Attach a photo or file"
-              }
-              accessibilityState={{ expanded: attachMenu }}
-              disabled={sending}
-              onPress={() => setAttachMenu(!attachMenu)}
-              style={({ pressed }) => [
-                s.attach,
-                attachMenu && { backgroundColor: c.teal },
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <Ionicons
-                name={attachMenu ? "close" : "add"}
-                size={22}
-                color={attachMenu ? c.white : c.teal}
-              />
-            </Pressable>
+            <AttachButton picker={picker} disabled={sending} />
             <View style={s.inputWrap}>
               <TextInput
                 accessibilityLabel="Message"
@@ -951,34 +855,23 @@ export function LiveConversation({ id }: { id?: string }) {
           </View>
         )}
       </KeyboardAvoidingView>
-      <Modal
-        visible={!!viewing}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewing(null)}
-      >
-        <View style={s.viewer}>
-          {!!viewing && (
-            <MemberPhoto
-              path={viewing}
-              resizeMode="contain"
-              style={{
-                width: "100%",
-                height: "80%",
-                backgroundColor: "transparent",
-              }}
-            />
-          )}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close photo"
-            onPress={() => setViewing(null)}
-            style={[s.viewerClose, { top: insets.top + 12 }]}
-          >
-            <Ionicons name="close" size={24} color={c.white} />
-          </Pressable>
+      <Modal visible={!!selectedMessage} transparent animationType="fade" onRequestClose={() => { setSelectedMessage(null); setConfirmDelete(false); }}>
+        <View style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.45)" }}>
+          <View style={{ backgroundColor: c.white, borderRadius: 18, padding: 18 }}>
+            <Text style={[text.label, { marginBottom: 10 }]}>{confirmDelete ? "Delete this message for everyone?" : "Message options"}</Text>
+            {confirmDelete ? (
+              <MenuRow icon="trash-outline" label={sending ? "Deleting…" : "Delete for everyone"} danger onPress={() => void deleteMessage()} />
+            ) : (
+              <>
+                {data.canSend && <MenuRow icon="return-up-back-outline" label="Reply" onPress={() => { setReplyingTo(selectedMessage); setSelectedMessage(null); }} />}
+                {selectedMessage?.own && <MenuRow icon="trash-outline" label="Delete" danger onPress={() => setConfirmDelete(true)} />}
+              </>
+            )}
+            <MenuRow icon="close-outline" label="Cancel" onPress={() => { setSelectedMessage(null); setConfirmDelete(false); }} />
+          </View>
         </View>
       </Modal>
+      <PhotoViewer path={viewing} onClose={() => setViewing(null)} />
     </SafeAreaView>
   );
 }
@@ -1119,69 +1012,7 @@ const s = StyleSheet.create({
   },
   meta: { fontSize: 10, color: c.muted, marginTop: 4, paddingHorizontal: 6 },
   imageBubble: { padding: 4, overflow: "hidden" },
-  photo: { width: 230, height: 230, borderRadius: 16 },
-  fileCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    minWidth: 220,
-    padding: 10,
-    borderRadius: 14,
-    backgroundColor: "rgba(255,255,255,0.65)",
-  },
-  fileIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: "#FFE1D5",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  fileName: { fontSize: 13, fontWeight: "700" },
-  tray: {
-    marginHorizontal: 12,
-    marginBottom: 2,
-    padding: 10,
-    borderRadius: 18,
-    backgroundColor: "#FFFCF8",
-    borderWidth: 1,
-    borderColor: c.line,
-  },
   pending: { flexDirection: "row", alignItems: "center", gap: 12 },
-  pendingThumb: { width: 46, height: 46, borderRadius: 12 },
-  attachOption: { flex: 1, alignItems: "center", gap: 6, paddingVertical: 6 },
-  attachIcon: {
-    width: 46,
-    height: 46,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  attachLabel: { fontSize: 12, fontWeight: "600", color: c.charcoal },
-  attach: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: c.soft,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  viewer: {
-    flex: 1,
-    backgroundColor: "rgba(9,20,23,0.94)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  viewerClose: {
-    position: "absolute",
-    right: 16,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "rgba(255,255,255,0.16)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
   error: { color: "#A83229", paddingHorizontal: 18, paddingBottom: 6 },
   composer: {
     flexDirection: "row",

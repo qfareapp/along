@@ -1,5 +1,7 @@
 import { api } from "./api";
 export type MemberCard = {
+  planOnly?: boolean;
+  communityLikeAllowed?: boolean;
   id: string;
   vibeCheck?: { questionCount: number; threshold: number; autoMatch: boolean } | null;
   name: string;
@@ -32,12 +34,12 @@ export type MemberCard = {
   }[];
 };
 export type SwipeAction = "like" | "pass" | "save";
-export const actOnProfile = (id: string, action: SwipeAction) =>
+export const actOnProfile = (id: string, action: SwipeAction, communityId?: string) =>
   api<{
     action: SwipeAction;
     mutual: boolean;
     conversationId?: string | null;
   }>(`/discovery/${id}/action`, {
     method: "POST",
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, ...(communityId ? { communityId } : {}) }),
   });

@@ -1,6 +1,7 @@
 import express, { Router, type Response, type NextFunction } from "express";
 import mongoose from "mongoose";
 import crypto from "node:crypto";
+import { policyVersion } from "../../../packages/policies/index.js";
 import { emailTransport } from "./email.js";
 import { compressPhoto } from "./compress-photo.js";
 import multer from "multer";
@@ -305,12 +306,14 @@ export function onboardingRouter() {
     },
   });
   router.use(authenticate);
-  router.use(rateLimit({
-    windowMs: 60000,
-    limit: 90,
-    keyGenerator: memberRateKey,
-    message: rateLimitMessage,
-  }));
+  router.use(
+    rateLimit({
+      windowMs: 60000,
+      limit: 90,
+      keyGenerator: memberRateKey,
+      message: rateLimitMessage,
+    }),
+  );
   router.get("/onboarding", async (req: AuthedRequest, res) => {
     const profile = await ensureProfile(req.userId!);
     if (!profile.onboarding?.startedAt)
@@ -533,7 +536,7 @@ export function onboardingRouter() {
           ...distance,
           "consents.termsAt": new Date(),
           "consents.guidelinesAt": new Date(),
-          "consents.version": "2026-11-19",
+          "consents.version": policyVersion,
         },
       },
       { runValidators: true },
@@ -581,7 +584,7 @@ export function onboardingRouter() {
         occupation: z.string().trim().max(100).optional(),
         bio: z.string().trim().max(600).optional(),
         details: z
-          .record(z.enum(fields), z.string().trim().max(160))
+          .partialRecord(z.enum(fields), z.string().trim().max(160))
           .optional(),
       })
       .strict()

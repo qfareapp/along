@@ -1,7 +1,7 @@
-import React, { memo, useState } from "react";
+import React, { memo, useState, type ComponentProps } from "react";
 import {
-  Image,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -34,77 +34,95 @@ export const categoryCovers: Record<string, ImageSourcePropType> = {
   culture: require("../../assets/categories/culture.png"),
   volunteering: require("../../assets/categories/volunteering.png"),
 };
-export function CategoryCover({ category }: { category: PlanCategory }) {
-  const [failed, setFailed] = useState(false);
-  const source =
-    category.coverImageUrl && !failed
-      ? { uri: category.coverImageUrl }
-      : (categoryCovers[category.coverAssetKey ?? category.slug] ??
-        categoryCovers.coffee);
+/** Short names and solid icons for the filter row, listed in display order. */
+const categoryFilters: Record<
+  string,
+  { label: string; icon: ComponentProps<typeof Ionicons>["name"] }
+> = {
+  food: { label: "Food & Drinks", icon: "restaurant" },
+  travel: { label: "Travel", icon: "airplane" },
+  fitness: { label: "Fitness", icon: "barbell" },
+  movies: { label: "Movies", icon: "film" },
+  commute: { label: "Commute", icon: "car" },
+  shopping: { label: "Shopping", icon: "bag-handle" },
+  hobbies: { label: "Hobbies", icon: "color-palette" },
+  sports: { label: "Sports", icon: "football" },
+  learning: { label: "Learning", icon: "book" },
+  events: { label: "Events", icon: "ticket" },
+  culture: { label: "Festivals", icon: "sparkles" },
+  volunteering: { label: "Volunteering", icon: "heart" },
+};
+const filterOrder = Object.keys(categoryFilters);
+const filterRank = (slug: string) => {
+  const index = filterOrder.indexOf(slug);
+  return index < 0 ? filterOrder.length : index;
+};
+/** A sliding row of category pills. An empty `selected` means All. */
+export function PlanCategoryFilter({
+  categories,
+  selected,
+  onSelect,
+  inset,
+}: {
+  categories: PlanCategory[];
+  selected: string;
+  onSelect: (slug: string) => void;
+  /** Page padding, so the row can scroll to the screen edges. */
+  inset: number;
+}) {
+  const options = [
+    { slug: "", label: "All", name: "All categories", icon: undefined },
+    // An order set by an admin wins over the default one.
+    ...[...categories]
+      .sort(
+        (a, b) =>
+          (a.displayOrder ?? 0) - (b.displayOrder ?? 0) ||
+          filterRank(a.slug) - filterRank(b.slug),
+      )
+      .map((category) => ({
+        slug: category.slug,
+        label: categoryFilters[category.slug]?.label ?? category.name,
+        name: category.name,
+        icon: categoryFilters[category.slug]?.icon ?? ("sparkles" as const),
+      })),
+  ];
   return (
-    <View style={s.cover}>
-      <Image
-        source={source}
-        onError={() => setFailed(true)}
-        resizeMode="cover"
-        style={[StyleSheet.absoluteFill, { width: "100%", height: "100%" }]}
-        accessibilityLabel={`${category.name} illustration`}
-      />
-      {category.liveCount > 0 && (
-        <View style={s.liveBadge}>
-          <View style={s.liveDot} />
-          <Text style={s.liveText}>{category.liveCount} live</Text>
-        </View>
-      )}
-    </View>
-  );
-}
-export function CategoryCard({ category }: { category: PlanCategory }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Explore ${category.name}, ${category.liveCount} live plans`}
-      onPress={() => router.push(`/plans/category/${category.slug}`)}
-      style={({ pressed }) => [
-        card,
-        {
-          flex: 1,
-          overflow: "hidden",
-          borderRadius: 20,
-          transform: [{ scale: pressed ? 0.98 : 1 }],
-        },
-      ]}
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      style={{ marginHorizontal: -inset, marginBottom: 18 }}
+      contentContainerStyle={{ gap: 10, paddingHorizontal: inset }}
     >
-      <CategoryCover
-        key={`${category.coverImageUrl}-${category.coverAssetKey}`}
-        category={category}
-      />
-      <View style={s.categoryBody}>
-        <View style={{ flex: 1, gap: 4 }}>
-          <Text style={[text.label, { fontSize: 15 }]} numberOfLines={1}>
-            {category.name}
-          </Text>
-          <Text
-            numberOfLines={1}
-            style={{
-              fontSize: 11,
-              color: category.liveCount ? c.green : c.muted,
-            }}
+      {options.map((option) => {
+        const active = option.slug === selected;
+        return (
+          <Pressable
+            key={option.slug || "all"}
+            accessibilityRole="button"
+            accessibilityLabel={option.name}
+            accessibilityState={{ selected: active }}
+            onPress={() => onSelect(option.slug)}
+            style={({ pressed }) => [
+              s.filter,
+              active && { backgroundColor: c.teal, borderColor: c.teal },
+              pressed && { opacity: 0.75 },
+            ]}
           >
-            {category.ownManagedCount
-              ? `${category.ownManagedCount} of yours · Manage`
-              : category.ownPastCount
-                ? `${category.ownPastCount} earlier · Manage`
-                : category.liveCount
-                  ? `${category.liveCount} ${category.liveCount === 1 ? "plan" : "plans"} open`
-                  : "Be the first to start one"}
-          </Text>
-        </View>
-        <View style={s.arrow}>
-          <Ionicons name="arrow-forward" size={14} color={c.teal} />
-        </View>
-      </View>
-    </Pressable>
+            {!!option.icon && (
+              <Ionicons
+                name={option.icon}
+                size={17}
+                color={active ? c.white : c.charcoal}
+              />
+            )}
+            <Text style={[s.filterText, active && { color: c.white }]}>
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
   );
 }
 export function SectionHeader({
@@ -183,13 +201,17 @@ export function PlanSearch({
   value,
   onChangeText,
   placeholder = "Search activities or categories...",
+  filter,
 }: {
   value: string;
   onChangeText: (value: string) => void;
   placeholder?: string;
+  /** Adds a filter button beside the box. `count` is the filters in use. */
+  filter?: { open: boolean; count: number; onPress: () => void };
 }) {
-  return (
-    <View style={s.search}>
+  const highlighted = !!filter && (filter.open || filter.count > 0);
+  const box = (
+    <View style={[s.search, !!filter && { flex: 1, marginVertical: 0 }]}>
       <Ionicons name="search-outline" size={19} color={c.teal} />
       <TextInput
         accessibilityLabel="Search plans"
@@ -209,6 +231,36 @@ export function PlanSearch({
           <Ionicons name="close-circle" size={20} color={c.muted} />
         </Pressable>
       )}
+    </View>
+  );
+  if (!filter) return box;
+  return (
+    <View style={s.searchRow}>
+      {box}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          filter.count ? `Filter plans, ${filter.count} active` : "Filter plans"
+        }
+        accessibilityState={{ expanded: filter.open }}
+        onPress={filter.onPress}
+        style={({ pressed }) => [
+          s.filterButton,
+          highlighted && { backgroundColor: c.teal, borderColor: c.teal },
+          pressed && { opacity: 0.75 },
+        ]}
+      >
+        <Ionicons
+          name="options-outline"
+          size={22}
+          color={highlighted ? c.white : c.teal}
+        />
+        {filter.count > 0 && (
+          <View style={s.filterCount}>
+            <Text style={s.filterCountText}>{filter.count}</Text>
+          </View>
+        )}
+      </Pressable>
     </View>
   );
 }
@@ -264,6 +316,10 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
     [error, setError] = useState("");
   const status = planStatus(plan);
   const group = plan.activityType === "group";
+  const when = `${planWhen(plan.startsAt)}${plan.recurring ? " \u00b7 Recurring" : ""}`;
+  // Plans happening today or tomorrow stand out from the rest.
+  const soon = /^(Today|Tomorrow)/.test(when);
+  const topic = categoryFilters[plan.category];
   return (
     <View style={{ flex: 1, marginBottom: 16 }}>
       <Pressable
@@ -277,68 +333,98 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
           pressed && { transform: [{ scale: 0.99 }], opacity: 0.9 },
         ]}
       >
-        <MemberPhoto id={plan.creator.photoId ?? undefined} style={s.photo} />
-        <View style={s.info}>
-          <View style={s.nameRow}>
-            <Text numberOfLines={1} style={s.name}>
-              {plan.creator.name}
-              {plan.creator.age ? `, ${plan.creator.age}` : ""}
-            </Text>
-            {plan.creator.identityVerified && (
-              <Ionicons name="checkmark-circle" size={16} color="#1597F5" />
-            )}
-            <View style={{ flex: 1 }} />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={plan.saved ? "Unsave plan" : "Save plan"}
-              disabled={busy}
-              hitSlop={8}
-              onPress={(event) => {
-                event.stopPropagation();
-                setBusy(true);
-                setError("");
-                void save(plan)
-                  .catch((e: Error) => setError(e.message))
-                  .finally(() => setBusy(false));
-              }}
-              style={[s.save, plan.saved && { backgroundColor: "#FDE3DE" }]}
-            >
-              <Ionicons
-                name={plan.saved ? "bookmark" : "bookmark-outline"}
-                size={16}
-                color={plan.saved ? c.coral : c.teal}
-              />
-            </Pressable>
-          </View>
-          <Text numberOfLines={1} style={s.when}>
-            {planWhen(plan.startsAt)}
-            {plan.recurring ? " · Recurring" : ""}
-          </Text>
-          <Text numberOfLines={2} style={s.title}>
-            {`“${plan.title}”`}
-          </Text>
-          <View style={s.chips}>
-            <PlanTypeBadge type={plan.type} />
-            <View style={s.chip2}>
-              <Ionicons
-                name={group ? "people-outline" : "person-outline"}
-                size={13}
-                color={c.charcoal}
-              />
-              <Text style={s.chipText}>{group ? "Group" : "1:1"}</Text>
+        <View style={s.head}>
+          <MemberPhoto
+            id={plan.creator.photoId ?? undefined}
+            style={s.photo}
+          />
+          <View style={s.who}>
+            <View style={s.nameRow}>
+              <Text numberOfLines={1} style={s.name}>
+                {plan.creator.name}
+                {plan.creator.age ? `, ${plan.creator.age}` : ""}
+              </Text>
+              {plan.creator.identityVerified && (
+                <Ionicons name="checkmark-circle" size={16} color="#1597F5" />
+              )}
             </View>
-            {!!plan.zone && (
-              <View style={[s.chip2, { flexShrink: 1 }]}>
-                <Ionicons name="location-outline" size={13} color={c.charcoal} />
-                <Text style={[s.chipText, { flexShrink: 1 }]} numberOfLines={1}>
-                  {plan.zone}
-                </Text>
-              </View>
-            )}
+            <View style={s.whenRow}>
+              <Ionicons
+                name="time-outline"
+                size={14}
+                color={soon ? c.coralBright : c.muted}
+              />
+              <Text
+                numberOfLines={1}
+                style={[
+                  s.when,
+                  soon && { color: c.coralBright, fontWeight: "700" },
+                ]}
+              >
+                {when}
+              </Text>
+            </View>
           </View>
-          <Text numberOfLines={1} style={[s.status, { color: status.color }]}>
-            {status.label}
-          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={plan.saved ? "Unsave plan" : "Save plan"}
+            disabled={busy}
+            hitSlop={8}
+            onPress={(event) => {
+              event.stopPropagation();
+              setBusy(true);
+              setError("");
+              void save(plan)
+                .catch((e: Error) => setError(e.message))
+                .finally(() => setBusy(false));
+            }}
+            style={[s.save, plan.saved && { backgroundColor: "#FDE3DE" }]}
+          >
+            <Ionicons
+              name={plan.saved ? "bookmark" : "bookmark-outline"}
+              size={18}
+              color={plan.saved ? c.coral : c.teal}
+            />
+          </Pressable>
+        </View>
+        <Text numberOfLines={2} style={s.title}>
+          {plan.title}
+        </Text>
+        <View style={s.chips}>
+          {!!topic && (
+            <View style={[s.chip2, { backgroundColor: c.soft }]}>
+              <Ionicons name={topic.icon} size={13} color={c.coralBright} />
+              <Text style={s.chipText}>{topic.label}</Text>
+            </View>
+          )}
+          <PlanTypeBadge type={plan.type} />
+          <View style={s.chip2}>
+            <Ionicons
+              name={group ? "people-outline" : "person-outline"}
+              size={13}
+              color={c.charcoal}
+            />
+            <Text style={s.chipText}>{group ? "Group" : "1:1"}</Text>
+          </View>
+          {!!plan.zone && (
+            <View style={[s.chip2, { flexShrink: 1 }]}>
+              <Ionicons name="location-outline" size={13} color={c.charcoal} />
+              <Text style={[s.chipText, { flexShrink: 1 }]} numberOfLines={1}>
+                {plan.zone}
+              </Text>
+            </View>
+          )}
+        </View>
+        <View style={s.footer}>
+          <View style={s.statusRow}>
+            <View style={[s.dot, { backgroundColor: status.color }]} />
+            <Text numberOfLines={1} style={[s.status, { color: status.color }]}>
+              {status.label}
+            </Text>
+          </View>
+          <View style={s.arrow}>
+            <Ionicons name="arrow-forward" size={15} color={c.teal} />
+          </View>
         </View>
       </Pressable>
       {!!error && (
@@ -406,43 +492,49 @@ const s = StyleSheet.create({
     ...shadow,
     shadowOpacity: 0.05,
   },
-  cover: {
-    width: "100%",
-    aspectRatio: 4 / 3,
-    maxHeight: 190,
-    backgroundColor: c.soft,
-    overflow: "hidden",
-  },
-  liveBadge: {
-    position: "absolute",
-    top: 10,
-    left: 10,
+  filter: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 10,
-    backgroundColor: "rgba(255,253,249,0.92)",
-  },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: c.green },
-  liveText: { fontSize: 10, fontWeight: "700", color: c.teal },
-  categoryBody: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    minHeight: 64,
-  },
-  arrow: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: c.soft,
+    gap: 8,
+    minHeight: 44,
+    minWidth: 60,
+    paddingHorizontal: 18,
+    borderRadius: 22,
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.line,
   },
+  filterText: { fontSize: 14, fontWeight: "600", color: c.charcoal },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: 10,
+    marginVertical: 18,
+  },
+  filterButton: {
+    width: 52,
+    minHeight: 50,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 16,
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.line,
+  },
+  filterCount: {
+    position: "absolute",
+    top: -6,
+    right: -6,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.coralBright,
+  },
+  filterCountText: { color: c.white, fontSize: 11, fontWeight: "700" },
   section: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -465,48 +557,40 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderColor: c.line,
   },
-  plan: {
-    flex: 1,
-    flexDirection: "row",
-    gap: 14,
-    padding: 10,
-    borderRadius: 24,
-  },
-  photo: {
-    width: 116,
-    aspectRatio: 3 / 4,
-    alignSelf: "flex-start",
-    borderRadius: 18,
-  },
-  info: { flex: 1, minWidth: 0, paddingVertical: 4, paddingRight: 2 },
+  plan: { flex: 1, padding: 16, borderRadius: 22 },
+  head: { flexDirection: "row", alignItems: "center", gap: 12 },
+  photo: { width: 54, height: 54, borderRadius: 18 },
+  who: { flex: 1, minWidth: 0, gap: 3 },
   nameRow: { flexDirection: "row", alignItems: "center", gap: 5 },
   name: {
     flexShrink: 1,
-    fontSize: 19,
+    fontSize: 17,
     fontWeight: "700",
     color: c.charcoal,
   },
+  whenRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  when: { flexShrink: 1, fontSize: 13, color: c.muted },
   save: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: c.soft,
   },
-  when: { marginTop: 2, fontSize: 13, color: c.muted },
   title: {
-    marginTop: 8,
-    fontSize: 15,
-    lineHeight: 21,
-    fontWeight: "500",
+    marginTop: 14,
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: "700",
+    letterSpacing: -0.2,
     color: c.charcoal,
   },
   chips: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 6,
-    marginTop: 10,
+    marginTop: 12,
   },
   chip2: {
     flexDirection: "row",
@@ -519,5 +603,25 @@ const s = StyleSheet.create({
     backgroundColor: "#F1EEEB",
   },
   chipText: { fontSize: 11, fontWeight: "600", color: c.charcoal },
-  status: { marginTop: 10, fontSize: 13, fontWeight: "600" },
+  footer: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: c.line,
+  },
+  statusRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 7 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  arrow: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.soft,
+  },
+  status: { flexShrink: 1, fontSize: 13, fontWeight: "600" },
 });

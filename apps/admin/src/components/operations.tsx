@@ -115,7 +115,11 @@ export function SystemHealth() {
                 <span className="capitalize text-muted-foreground">
                   {key.replace(/([A-Z])/g, " $1")}
                 </span>
-                <span className="font-semibold">{String(value)}</span>
+                <span className="max-w-full break-all font-semibold">
+                  {typeof value === "object" && value !== null
+                    ? JSON.stringify(value)
+                    : String(value)}
+                </span>
               </div>
             ))}
           </div>

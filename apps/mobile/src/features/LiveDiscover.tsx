@@ -36,6 +36,7 @@ import { formatMonthYear } from "../components/profile";
 import { NotificationBell } from "./ActivityNotifications";
 import { useAppLayout } from "../components/layout";
 import { AirportDiscovery, AirportHeaderButton } from "./AirportMode";
+import { TourTarget, useFeatureTourAutoStart } from "./FeatureTour";
 import { MemberPhoto, ProfileCard } from "../components/DiscoveryCard";
 import { useAirportState } from "../services/airports";
 export { MemberPhoto } from "../components/DiscoveryCard";
@@ -95,6 +96,7 @@ export default function LiveDiscover() {
   );
 }
 function DiscoveryFeed() {
+  useFeatureTourAutoStart();
   const layout = useAppLayout();
   const preferences = useCompletion().data?.profile.preferences;
   const radius = preferences?.maxDistanceKm;
@@ -223,12 +225,16 @@ function DiscoveryFeed() {
       <Header
         right={
           <View style={{ flexDirection: "row" }}>
-            <AirportHeaderButton />
-            <IconButton
-              icon="sparkles-outline"
-              label="My Vibe Check"
-              onPress={() => router.push("/vibe-check")}
-            />
+            <TourTarget id="airport">
+              <AirportHeaderButton />
+            </TourTarget>
+            <TourTarget id="vibe">
+              <IconButton
+                icon="sparkles-outline"
+                label="My Vibe Check"
+                onPress={() => router.push("/vibe-check")}
+              />
+            </TourTarget>
             <LikesButton count={likedMe.data?.length ?? 0} />
             <NotificationBell />
             <IconButton
@@ -454,17 +460,17 @@ export function useLikedMe(enabled = true) {
   });
 }
 
-export function LivePerson({ id }: { id: string }) {
+export function LivePerson({ id, planId, communityId }: { id: string; planId?: string; communityId?: string }) {
   return (
     <ProfileAccess>
-      <PersonDetail id={id} />
+      <PersonDetail id={id} planId={planId} communityId={communityId} />
     </ProfileAccess>
   );
 }
-function PersonDetail({ id }: { id: string }) {
+function PersonDetail({ id, planId, communityId }: { id: string; planId?: string; communityId?: string }) {
   const query = useQuery({
-      queryKey: ["member-profile", id],
-      queryFn: () => api<MemberCard>(`/discovery/${id}`),
+      queryKey: ["member-profile", id, planId, communityId],
+      queryFn: () => api<MemberCard>(`/discovery/${id}${planId ? `?planId=${encodeURIComponent(planId)}` : communityId ? `?communityId=${encodeURIComponent(communityId)}` : ""}`),
       retry: false,
     }),
     client = useQueryClient();
@@ -547,9 +553,9 @@ function PersonDetail({ id }: { id: string }) {
       saved={p.action === "save" || p.action === "like"}
       mutual={p.mutual}
       busy={busy}
-      onLike={() =>
+      onLike={p.planOnly && !p.communityLikeAllowed ? undefined : () =>
         void action(async () => {
-          const result = await actOnProfile(p.id, "like");
+          const result = await actOnProfile(p.id, "like", communityId);
           if (result.mutual) {
             useMatchCelebration.getState().show({
               name: p.name,
@@ -561,7 +567,7 @@ function PersonDetail({ id }: { id: string }) {
         })
       }
       onSave={
-        p.action
+        p.action || p.planOnly
           ? undefined
           : () =>
               void action(async () => {

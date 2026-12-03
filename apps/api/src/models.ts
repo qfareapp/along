@@ -39,6 +39,10 @@ export const userSchema = new Schema(
     contactCodeHash: { type: String, select: false },
     contactCodeExpiresAt: { type: Date, select: false },
     contactCodeAttempts: { type: Number, default: 0, select: false },
+    passwordResetHash: { type: String, select: false },
+    passwordResetExpiresAt: { type: Date, select: false },
+    passwordResetRequestedAt: { type: Date, select: false },
+    passwordResetAttempts: { type: Number, select: false },
     identityVerified: { type: Boolean, default: false },
     adminRole: { type: String, default: null },
     restrictions: {
@@ -57,6 +61,7 @@ export const userSchema = new Schema(
 );
 userSchema.index({ adminRole: 1, status: 1, createdAt: -1 });
 userSchema.index({ lastActiveAt: -1 });
+userSchema.index({ passwordResetExpiresAt: 1 }, { sparse: true });
 export const User = mongoose.model("User", userSchema);
 export const profileSchema = new Schema(
   {
@@ -328,6 +333,7 @@ const matchSchema = new Schema(
   },
   { timestamps: true },
 );
+matchSchema.index({ users: 1, active: 1 });
 export const Match = mongoose.model("Match", matchSchema);
 export const Conversation = mongoose.model(
   "Conversation",
@@ -348,6 +354,10 @@ const messageSchema = new Schema(
     conversation: ref("Conversation"),
     sender: ref("User"),
     text: { type: String, default: "", maxlength: 2000 },
+    clientId: { type: String, maxlength: 100 },
+    requestHash: { type: String, select: false },
+    replyTo: { type: Schema.Types.ObjectId, ref: "Message" },
+    deletedAt: Date,
     attachment: {
       kind: { type: String, enum: ["image", "file"] },
       asset: { type: String, select: false },
@@ -366,6 +376,13 @@ const messageSchema = new Schema(
   { timestamps: true },
 );
 messageSchema.index({ conversation: 1, _id: -1 });
+messageSchema.index(
+  { conversation: 1, sender: 1, clientId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { clientId: { $type: "string" } },
+  },
+);
 messageSchema.index({ gameEventKey: 1 }, { unique: true, sparse: true });
 messageSchema.index({ socialMoment: 1, createdAt: -1 }, { sparse: true });
 export const Message = mongoose.model("Message", messageSchema);

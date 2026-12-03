@@ -47,10 +47,10 @@ import { useOnboarding } from "../store/useOnboarding";
 import { GENDERS, RELATIONSHIPS } from "../services/onboarding";
 
 export function PersonProfile() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, planId, communityId } = useLocalSearchParams<{ id: string; planId?: string; communityId?: string }>();
   const person = people.find((p) => p.id === id);
   const state = useAlong();
-  if (!demoMode) return <LivePerson id={id} />;
+  if (!demoMode) return <LivePerson id={id} planId={planId} communityId={communityId} />;
   if (!person || state.blocked.includes(person.id))
     return (
       <Screen>

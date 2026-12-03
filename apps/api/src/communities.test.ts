@@ -13,6 +13,8 @@ process.env.PUSH_NOTIFICATIONS_ENABLED = "true";
 const { createApp } = await import("./app.js");
 const {
   User,
+  Profile,
+  ProfileSwipe,
   Category,
   Activity,
   ActivityInterest,
@@ -216,6 +218,34 @@ test("blocked senders and quoted text do not leak into messages, member lists or
     !roster.body.data.items.some((u: { id: string }) => u.id === users[1]),
   );
 });
+test("community members can view fellow members outside dating preferences without bypassing community access or blocks", async () => {
+  await join();
+  await join(1);
+  await Profile.updateOne({ user: users[1] }, { "preferences.genders": ["man"] });
+  assert.equal((await get(`/discovery/${users[1]}`, 0)).status, 404);
+  const profile = await get(`/discovery/${users[1]}?communityId=${community}`);
+  assert.equal(profile.status, 200, JSON.stringify(profile.body));
+  assert.equal(profile.body.data.planOnly, true);
+  assert.equal(profile.body.data.communityLikeAllowed, true);
+  assert.equal((await post(`/discovery/${users[1]}/action`, { action: "like" })).status, 404);
+  assert.equal((await post(`/discovery/${users[1]}/action`, { action: "like", communityId: community }, 2)).status, 403);
+  const like = await post(`/discovery/${users[1]}/action`, { action: "like", communityId: community });
+  assert.equal(like.status, 200, JSON.stringify(like.body));
+  assert.equal(like.body.data.mutual, false);
+  const likeBack = await post(`/discovery/${users[0]}/action`, { action: "like", communityId: community }, 1);
+  assert.equal(likeBack.status, 200, JSON.stringify(likeBack.body));
+  assert.equal(likeBack.body.data.mutual, true);
+  await ProfileSwipe.deleteMany({});
+  await Conversation.deleteMany({});
+  await Match.deleteMany({});
+  assert.equal((await get(`/discovery/${users[1]}?communityId=${community}`, 2)).status, 403);
+  await CommunityMembership.updateOne({ community, user: users[1] }, { status: "suspended" });
+  assert.equal((await get(`/discovery/${users[1]}?communityId=${community}`)).status, 404);
+  await CommunityMembership.updateOne({ community, user: users[1] }, { status: "active" });
+  await Block.create({ user: users[1], target: users[0] });
+  assert.equal((await get(`/discovery/${users[1]}?communityId=${community}`)).status, 404);
+  assert.notEqual((await post(`/discovery/${users[1]}/action`, { action: "like", communityId: community })).status, 200);
+});
 test("scoped moderators can pin, remove and suspend with audit; ordinary members cannot", async () => {
   await join();
   await join(1);
@@ -300,6 +330,30 @@ test("unverified eligible member creates community plans and idempotent retries 
     3,
   );
   assert.equal(await CommunityMessage.countDocuments(), 0);
+});
+test("community plans identify their group and require membership before requesting", async () => {
+  const id = await createPlan();
+  const name = (await Community.findById(community))!.name;
+  const plans = await get(`/communities/${community}/plans`, 1);
+  assert.equal(plans.body.data.items[0].communityId, community);
+  assert.equal(plans.body.data.items[0].communityName, name);
+  assert.equal((await post(`/activities/${id}/interests`, {}, 1)).status, 403);
+  assert.equal(await ActivityInterest.countDocuments({ activity: id, user: users[1] }), 0);
+  assert.equal((await join(1)).status, 200);
+  assert.equal((await post(`/activities/${id}/interests`, {}, 1)).status, 201);
+});
+test("visible community plan opens its organiser profile without bypassing blocks or dating preferences", async () => {
+  const id = await createPlan();
+  await Profile.updateOne({ user: users[0] }, { "preferences.genders": [] });
+  await Profile.updateOne({ user: users[2] }, { "preferences.genders": [] });
+  assert.equal((await get(`/discovery/${users[0]}`, 1)).status, 404);
+  const profile = await get(`/discovery/${users[0]}?planId=${id}`, 1);
+  assert.equal(profile.status, 200, JSON.stringify(profile.body));
+  assert.equal(profile.body.data.planOnly, true);
+  assert.equal((await post(`/discovery/${users[0]}/action`, { action: "like" }, 1)).status, 404);
+  assert.equal((await get(`/discovery/${users[2]}?planId=${id}`, 1)).status, 404);
+  await Block.create({ user: users[0], target: users[1] });
+  assert.equal((await get(`/discovery/${users[0]}?planId=${id}`, 1)).status, 404);
 });
 test("open RSVP reserves capacity atomically, waitlists extras and never creates dating matches", async () => {
   const id = await createPlan({ participationPolicy: "open", capacity: 1 });
@@ -435,6 +489,16 @@ test(
       );
       await send("Socket update");
       assert.equal((await changed).communityId, community);
+      const planChanged = new Promise<{ communityId: string }>((resolve) =>
+        client.once("community:changed", resolve),
+      );
+      const created = await post("/activities", planBody());
+      assert.equal(created.status, 201);
+      assert.equal((await planChanged).communityId, community);
+      await join(1);
+      const plans = await get(`/communities/${community}/plans`, 1);
+      assert.equal(plans.status, 200);
+      assert.ok(plans.body.data.items.some((plan: { _id: string }) => plan._id === created.body.data._id));
       const revoked = new Promise((resolve) =>
         client.once("community:access-revoked", resolve),
       );

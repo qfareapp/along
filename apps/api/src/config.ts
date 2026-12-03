@@ -14,6 +14,13 @@ const schema = z.object({
     .default("false")
     .transform((value) => value === "true"),
   EXPO_ACCESS_TOKEN: z.string().optional(),
+  OPERATIONS_ALERT_URL: z
+    .url()
+    .refine(
+      (value) => value.startsWith("https://"),
+      "Alert endpoint must use HTTPS.",
+    )
+    .optional(),
   PHOTO_STORAGE: z.enum(["auto", "mongodb", "cloudinary"]).default("auto"),
   CLOUDINARY_CLOUD_NAME: z.string().optional(),
   CLOUDINARY_API_KEY: z.string().optional(),

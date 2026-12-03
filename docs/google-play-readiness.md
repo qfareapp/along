@@ -4,7 +4,7 @@
 
 The findings below describe APK build 6 and its original source. A subsequent implementation now addresses the in-app gaps in source: shared Privacy/Terms/Child Safety/deletion pages, explicit signup agreement, server-backed blocking and unblock management, general/child-safety feedback, direct/group message reports with authorised evidence, moderation removal, complete account-content cleanup and durable provider retries, and restricted Android permissions. A production AAB profile is prepared and the next Android version code is 7.
 
-Support/privacy/child-safety contact: **thousandshare.1k@gmail.com**, supplied by the operator. A named person must monitor this address and the admin safety queue; displaying an email does not establish an operational safety process.
+Support/privacy/child-safety contact: **connect@stayalong.in**. A named person must monitor this address and the admin safety queue; displaying an email does not establish an operational safety process.
 
 These changes are local source changes, not a newly released APK or deployed policy site. See [implementation and release handoff](google-play-implementation.md) for verification, public routes and remaining release work. Do not use the original findings below as a statement that the source fixes are absent, or treat source fixes as Google approval.
 

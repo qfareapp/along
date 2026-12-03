@@ -3,12 +3,20 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import request from "supertest";
+import os from "node:os";
+import nodePath from "node:path";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import sharp from "sharp";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 process.env.NODE_ENV = "test";
 process.env.ADMIN_AUTH_MODE = "mfa";
 process.env.JWT_SECRET = crypto.randomBytes(48).toString("hex");
 process.env.EMAIL_VERIFICATION_REQUIRED = "false";
 process.env.TRUST_PROXY_HOPS = "1";
+process.env.PHOTO_STORAGE = "mongodb";
+const mediaDirectory = await mkdtemp(nodePath.join(os.tmpdir(), "along-group-"));
+process.env.SOCIAL_MEDIA_DIR = mediaDirectory;
+process.env.CHAT_MEDIA_DIR = mediaDirectory;
 const { createApp } = await import("./app.js");
 const {
   Activity,
@@ -148,6 +156,7 @@ beforeEach(async () => {
 after(async () => {
   await mongoose.disconnect();
   if (db) await db.stop();
+  await rm(mediaDirectory, { recursive: true, force: true });
 });
 
 test("10 accepted out of 20 applicants create exactly 11 group members including the organiser", async () => {
@@ -545,4 +554,140 @@ test("group message reports require membership and the reporter's permitted hist
   assert.equal((await report(2, { userId: ids[0] })).status, 404);
   await PlanGroupMember.updateOne({ group: id, user: ids[2] }, { joinedAfter: msg.sequence });
   assert.equal((await report(2)).status, 404);
+});
+
+const upload = (
+  id: string,
+  who: number,
+  file: { bytes: Buffer; name: string; type: string },
+  clientId: string = crypto.randomUUID(),
+  text = "",
+) =>
+  request(app)
+    .post(`/api/v1/plan-groups/${id}/attachments`)
+    .set("X-Forwarded-For", `198.51.100.${sequence}`)
+    .auth(access[who], { type: "bearer" })
+    .field("clientId", clientId)
+    .field("text", text)
+    .attach("file", file.bytes, {
+      filename: file.name,
+      contentType: file.type,
+    });
+const notes = {
+  bytes: Buffer.from("Meet at gate 4."),
+  name: "notes.txt",
+  type: "text/plain",
+};
+const storedFiles = async () =>
+  (await readdir(mediaDirectory)).filter((name) => name.endsWith(".bin"));
+const download = (path: string, who?: number) => {
+  const call = request(app)
+    .get(`/api/v1${path}`)
+    .set("X-Forwarded-For", `198.51.100.${sequence}`);
+  return who === undefined ? call : call.auth(access[who], { type: "bearer" });
+};
+
+test("members share photos and files privately in a plan group", async () => {
+  await selected();
+  const id = await group();
+  const photo = await sharp({
+    create: { width: 40, height: 30, channels: 3, background: "#ff6852" },
+  })
+    .png()
+    .toBuffer();
+  const image = await upload(
+    id,
+    1,
+    { bytes: photo, name: "view.png", type: "image/png" },
+    crypto.randomUUID(),
+    "The view",
+  );
+  assert.equal(image.status, 201, JSON.stringify(image.body));
+  assert.equal(image.body.data.text, "The view");
+  assert.equal(image.body.data.attachment.kind, "image");
+  assert.equal(image.body.data.attachment.mimeType, "image/jpeg");
+  assert.equal(image.body.data.attachment.asset, undefined);
+  const shown = await download(image.body.data.attachment.path, 2);
+  assert.equal(shown.status, 200);
+  assert.match(shown.headers["content-type"], /^image\/jpeg/);
+
+  const file = await upload(id, 1, notes);
+  assert.equal(file.status, 201, JSON.stringify(file.body));
+  assert.equal(file.body.data.text, "");
+  const thread = await get(`/${id}`, 2);
+  const row = thread.body.data.messages.at(-1);
+  assert.equal(row.attachment.name, "notes.txt");
+  assert.equal(thread.body.data.lastMessage.attachment.kind, "file");
+  assert.doesNotMatch(JSON.stringify(thread.body), /local-file|requestHash/);
+
+  const link = await post(`/${id}/messages/${row.id}/attachment-link`, {}, 2);
+  assert.equal(link.status, 200, JSON.stringify(link.body));
+  const opened = await download(link.body.data.path);
+  assert.equal(opened.status, 200);
+  assert.equal(opened.text, "Meet at gate 4.");
+
+  // Outsiders cannot upload, view or mint links.
+  assert.equal((await upload(id, 5, notes)).status, 404);
+  assert.equal(
+    (await download(row.attachment.path, 5)).status,
+    404,
+  );
+  // A removed member loses access, including links issued earlier.
+  assert.equal((await removeMember(id, ids[2]!)).status, 204);
+  assert.equal((await download(row.attachment.path, 2)).status, 404);
+  assert.equal((await download(link.body.data.path)).status, 404);
+});
+
+test("group uploads follow send permissions, file rules and retries", async () => {
+  await selected();
+  const id = await group("organiser_only");
+  const before = (await storedFiles()).length;
+  assert.equal((await upload(id, 1, notes)).status, 403);
+  const program = {
+    bytes: Buffer.from("MZ"),
+    name: "setup.exe",
+    type: "application/octet-stream",
+  };
+  assert.equal((await upload(id, 0, program)).status, 400);
+  assert.equal((await storedFiles()).length, before);
+
+  const clientId = crypto.randomUUID();
+  const [first, second] = await Promise.all([
+    upload(id, 0, notes, clientId),
+    upload(id, 0, notes, clientId),
+  ]);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.equal(first.body.data.id, second.body.data.id);
+  assert.equal((await storedFiles()).length, before + 1);
+  assert.equal(await PlanGroupMessage.countDocuments({ clientId }), 1);
+  assert.equal(
+    (await upload(id, 0, notes, clientId, "Different")).status,
+    409,
+  );
+  assert.equal((await send(id, 0, clientId, "Different")).status, 409);
+});
+
+test("removing a group attachment hides it and queues the file for deletion", async () => {
+  await selected();
+  const id = await group();
+  const sent = await upload(id, 1, notes);
+  const messageId = sent.body.data.id as string;
+  const queued = () =>
+    mongoose.connection.collection("mediadeletions").countDocuments();
+  const before = await queued();
+  const removed = await post(
+    `/${id}/messages/${messageId}/action`,
+    { action: "delete" },
+    1,
+  );
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(await queued(), before + 1);
+  assert.equal(
+    (await download(sent.body.data.attachment.path, 2)).status,
+    404,
+  );
+  const row = (await get(`/${id}`, 2)).body.data.messages.at(-1);
+  assert.equal(row.attachment, null);
+  assert.equal(row.text, "Message removed");
 });

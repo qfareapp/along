@@ -5,7 +5,7 @@ import mongoose from "mongoose";
 import request from "supertest";
 import nodemailer from "nodemailer";
 import sharp from "sharp";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
 process.env.JWT_SECRET = crypto.randomBytes(48).toString("hex");
 process.env.ADMIN_AUTH_MODE = "mfa";
 process.env.PHOTO_STORAGE = "mongodb";
@@ -17,7 +17,7 @@ const { User, Profile, ProfilePhoto, OnboardingEvent, Activity, Category } =
 const { completion, onboardingAnalytics } = await import("./onboarding.js");
 const { tokens } = await import("./auth.js");
 const app = createApp();
-let db: MongoMemoryServer,
+let db: MongoMemoryReplSet,
   access: string,
   id: string,
   photoId: string,
@@ -25,7 +25,7 @@ let db: MongoMemoryServer,
 const auth = () => ({ Authorization: `Bearer ${access}` });
 before(
   async () => {
-    db = await MongoMemoryServer.create();
+    db = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
     await mongoose.connect(db.getUri());
     await Promise.all([
       User.init(),

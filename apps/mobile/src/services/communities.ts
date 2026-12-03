@@ -96,6 +96,7 @@ export function useCommunityLive(id: string, enabled: boolean) {
       void client.invalidateQueries({ queryKey: ["community", id] });
       void client.invalidateQueries({ queryKey: ["community-messages", id] });
       void client.invalidateQueries({ queryKey: ["community-members", id] });
+      void client.invalidateQueries({ queryKey: ["community-plans", id] });
       void client.invalidateQueries({ queryKey: ["community-notices"] });
     };
     socket.on("connect", () => {

@@ -34,7 +34,9 @@ function MatchingForm({ config }: { config: Config }) {
         body: json({ version: config.version, value, reason }),
       }),
     onSuccess: async () => {
-      toast.success("Configuration version saved.");
+      toast.success(
+        "Draft configuration saved. Discovery settings are unchanged.",
+      );
       setReason("");
       await client.invalidateQueries({ queryKey: ["matching"] });
     },
@@ -42,6 +44,11 @@ function MatchingForm({ config }: { config: Config }) {
   });
   return (
     <div className="grid items-start gap-6 xl:grid-cols-[1.5fr_1fr]">
+      <div role="status" className="panel p-5 xl:col-span-2">
+        These are draft settings for a future recommendation engine. Saving them
+        does not change live Discover results. Current discovery uses members’
+        eligibility, preferences and shared interests.
+      </div>
       <form
         className="panel space-y-6 p-7"
         onSubmit={(e) => {
@@ -50,7 +57,7 @@ function MatchingForm({ config }: { config: Config }) {
         }}
       >
         <div className="flex justify-between">
-          <h2 className="font-semibold">Compatibility weights</h2>
+          <h2 className="font-semibold">Draft compatibility weights</h2>
           <span className="text-xs text-muted-foreground">
             Version {config.version}
           </span>

@@ -1,4 +1,4 @@
-# Android phone notifications
+# Phone notifications
 
 Along uses Expo Push Service with the existing project's Firebase FCM V1 credentials. The private Firebase service-account key belongs in Expo Credentials, never in this repository or the Render environment. `apps/mobile/google-services.json` is the Android client configuration; its registered package must be `com.qfareapp.along`.
 
@@ -10,7 +10,15 @@ Along uses Expo Push Service with the existing project's Firebase FCM V1 credent
 | Plan group messages                                                                   | New message from [name] | Open Along to read it.        | That group          |
 | Likes, mutual matches, plan requests/decisions, Social updates and Vibe Check results | Along                   | 1 new notification from Along | Notification centre |
 
-Push payloads omit message text, attachments, like identities, plan details and Vibe Check answers. The app's authenticated screens load details after opening. In the foreground, notifications for the currently open chat are suppressed. A tap for a different signed-in account is ignored; cold-start taps wait for account and navigation readiness. Web and Expo Go do not register devices. This implementation enables Android; iOS push credentials and delivery are not configured.
+Push payloads omit message text, attachments, like identities, plan details and Vibe Check answers, though chat alerts include the sender's display name. The app's authenticated screens load details after opening. In the foreground, notifications for the currently open chat are suppressed. A tap for a different signed-in account is ignored; cold-start taps wait for account and navigation readiness. Web and Expo Go do not register devices. iOS registration is implemented but requires Apple credentials, a new signed build and real-device verification before it can deliver notifications.
+
+## iOS setup when Apple Developer access is available
+
+1. Confirm that `com.qfareapp.along`, the proposed `ios.bundleIdentifier` in `app.json`, is available and belongs to the intended Apple Developer team. Register that App ID and enable Push Notifications. Change the identifier before the first release if necessary.
+2. Configure iOS signing and an APNs authentication key for the existing Expo project using `npx eas-cli@latest credentials` or the EAS build prompts. Select the appropriate development or production APNs environment and preserve any existing keys used by other apps. Never commit or share a `.p8` private key.
+3. Deploy the API update that accepts iOS registrations; ensure `PUSH_NOTIFICATIONS_ENABLED` is enabled and any existing Expo access token is configured server-side. Build a signed iOS app with the matching App ID and push entitlement; use an EAS internal build with a registered device or TestFlight for testing.
+4. On a physical iPhone, sign in and allow notifications. Test direct and group messages, community alerts and notice taps in foreground, background and after termination. Test permission denial and re-enabling, token renewal, logout, account switching, blocking, group removal and stale or invalid tokens. Confirm lock-screen content matches the privacy policy. Repeat key Android checks.
+5. Confirm provider receipts and actual delivery separately; a receipt is not proof a notification was displayed. No Apple account, APNs credentials, signed iOS build or actual iPhone delivery has been verified by this change.
 
 ## Activate after Firebase setup
 
@@ -25,7 +33,7 @@ The API needs an always-running process for prompt queue processing. The reposit
 
 ## Lifecycle and delivery
 
-`PUT /api/v1/push-devices` registers `{ installationId, token, platform: "android" }` under the authenticated account. The server derives ownership and session version; clients cannot choose a recipient. `DELETE /api/v1/push-devices/:installationId` removes only that account's installation. Logging out unregisters with a short timeout and clears delivered notifications. When offline, unregister is best effort; a subsequent account registration reassigns the installation, and revoked sessions/deleted or suspended users are excluded from future sends. Registrations expire after 30 days without renewal. Account deletion removes registrations immediately.
+`PUT /api/v1/push-devices` registers `{ installationId, token, platform: "android" | "ios" }` under the authenticated account. The server derives ownership and session version; clients cannot choose a recipient. `DELETE /api/v1/push-devices/:installationId` removes only that account's installation. Logging out unregisters with a short timeout and clears delivered notifications. When offline, unregister is best effort; a subsequent account registration reassigns the installation, and revoked sessions/deleted or suspended users are excluded from future sends. Registrations expire after 30 days without renewal. Account deletion removes registrations immediately.
 
 Events enqueue one MongoDB job per registered installation with a unique event/device key. Transactional acceptances, Vibe Check results and group messages enqueue in the business transaction, so rollbacks produce no push. The API's background worker claims jobs with an atomic lease every three seconds; notification provider requests are outside user-facing write transactions. Temporary failures retry with backoff. Accepted tickets are checked after 15 minutes; no second send occurs while awaiting a receipt. Invalid device tokens are removed only if the token still matches, protecting replacements. Jobs expire after seven days; failures are bounded and record only provider error codes. No message bodies or credential values are logged.
 

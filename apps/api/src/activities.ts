@@ -188,7 +188,7 @@ export async function serializePlans(
 ) {
   const creators = rows.map((a) => a.creator),
     ids = rows.map((a) => a._id);
-  const [users, profiles, saves, interests] = await Promise.all([
+  const [users, profiles, saves, interests, communities] = await Promise.all([
     User.find({ _id: { $in: creators }, status: "active", adminRole: null })
       .select("name identityVerified +birthDate")
       .lean(),
@@ -197,6 +197,9 @@ export async function serializePlans(
       .lean(),
     ActivitySave.find({ user: userId, activity: { $in: ids } }).lean(),
     ActivityInterest.find({ user: userId, activity: { $in: ids } }).lean(),
+    Community.find({ _id: { $in: rows.map((a) => a.community).filter(Boolean) } })
+      .select("name")
+      .lean(),
   ]);
   // Private agreements reuse the participants' existing direct chat. The
   // creator is also a participant, so resolve the other person for either role.
@@ -246,6 +249,7 @@ export async function serializePlans(
     photos.map((p) => [String(p._id), String(p.owner)]),
   );
   const byUser = new Map(users.map((u) => [String(u._id), u]));
+  const communityNames = new Map(communities.map((community) => [String(community._id), community.name]));
   const byProfile = new Map(profiles.map((p) => [String(p.user), p]));
   const saved = new Set(saves.map((s) => String(s.activity)));
   const requested = new Map(interests.map((i) => [String(i.activity), i]));
@@ -294,6 +298,7 @@ export async function serializePlans(
         type: a.type,
         activityType: a.activityType ?? "one_on_one",
         communityId: a.community ? String(a.community) : null,
+        communityName: a.community ? (communityNames.get(String(a.community)) ?? null) : null,
         participationPolicy: a.participationPolicy ?? "approval",
         capacity,
         placesLeft,
@@ -553,7 +558,9 @@ export function activitiesRouter() {
         sort: z
           .enum(["recommended", "soon", "nearest", "newest"])
           .default("soon"),
-        when: z.enum(["any", "today", "weekend"]).default("any"),
+        when: z
+          .enum(["any", "today", "tomorrow", "weekend", "month"])
+          .default("any"),
         kind: z.enum(["any", "one_on_one", "group"]).default("any"),
         nearby: z.enum(["true", "false"]).default("false"),
         saved: z.enum(["true", "false"]).default("false"),
@@ -624,11 +631,19 @@ export function activitiesRouter() {
           local.getUTCDate(),
         ) + shift;
       const day = local.getUTCDay();
-      const from =
-        query.when === "today"
-          ? start
-          : start + (day === 0 ? -1 : day === 6 ? 0 : 6 - day) * 86400000;
-      const to = from + (query.when === "today" ? 1 : 2) * 86400000;
+      // Days from today to the first day of the range, in the member's time zone.
+      const ahead = {
+        today: 0,
+        tomorrow: 1,
+        weekend: day === 0 ? -1 : 6 - day,
+        month: 0,
+      }[query.when];
+      const from = start + ahead * 86400000;
+      // "This month" runs from today to the end of the calendar month.
+      const to =
+        query.when === "month"
+          ? Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 1) + shift
+          : from + (query.when === "weekend" ? 2 : 1) * 86400000;
       clauses.push({
         $or: [
           { startsAt: { $gte: new Date(from), $lt: new Date(to) } },

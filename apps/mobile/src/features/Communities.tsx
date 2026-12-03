@@ -41,6 +41,7 @@ import {
 } from "../components/ui";
 import { colors as c } from "../theme";
 import { api } from "../services/api";
+import { useCurrentAccount } from "../services/account";
 import { formatChatTime } from "../services/chat";
 import {
   Community,
@@ -1316,6 +1317,10 @@ function CommunityChat({
                   setSelected(item);
                   setReport(false);
                 }}
+                onLongPress={() => {
+                  setSelected(item);
+                  setReport(false);
+                }}
                 style={({ pressed }) => [
                   s.bubble,
                   item.own ? s.bubbleOwn : s.bubbleOther,
@@ -1644,6 +1649,7 @@ function CommunityEvents({ id, joined }: { id: string; joined: boolean }) {
         `/communities/${id}/plans?section=${section}&q=${encodeURIComponent(q)}&city=${encodeURIComponent(area)}${available ? "&available=true" : ""}${category ? `&category=${encodeURIComponent(category)}` : ""}${policy ? `&policy=${policy}` : ""}${dateFilter}${pageParam ? `&cursor=${pageParam}` : ""}`,
       ),
     getNextPageParam: (p) => p.next ?? undefined,
+    refetchInterval: 15000,
     retry: false,
   });
   const activeFilters = (category ? 1 : 0) + (date ? 1 : 0) + (policy ? 1 : 0);
@@ -1858,6 +1864,7 @@ function CommunityMembers({
   moderator: boolean;
 }) {
   const client = useQueryClient();
+  const account = useCurrentAccount();
   const [search, setSearch] = useState("");
   const q = useDebounced(search);
   const [selected, setSelected] = useState<{
@@ -1944,8 +1951,8 @@ function CommunityMembers({
                 color={c.teal}
               />
               <Text style={s.privacyText}>
-                Profile previews and Like / Vibe Check follow your usual privacy
-                rules. Membership never unlocks private chats.
+                Members can like profiles. A private chat opens when both people
+                like each other.
               </Text>
             </View>
             {query.error && <Notice>{query.error.message}</Notice>}
@@ -2037,7 +2044,9 @@ function CommunityMembers({
           <Button
             icon="person-circle-outline"
             onPress={() => {
-              if (selected) router.push(`/person?id=${selected.id}`);
+              if (selected) router.push(selected.id === account.data?.user._id
+                ? "/(tabs)/profile"
+                : `/person?id=${selected.id}&communityId=${id}`);
               setSelected(null);
             }}
           >

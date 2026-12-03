@@ -23,6 +23,8 @@ import {
 } from "./onboarding.js";
 import { ensureMatch } from "./chat.js";
 import { planAudienceVisibility } from "./plan-audience.js";
+import { CommunityMembership } from "./community-models.js";
+import { communityAccess, hiddenCommunityUsers } from "./community-service.js";
 
 function ageOf(birth: Date) {
   const today = new Date();
@@ -34,6 +36,14 @@ function ageOf(birth: Date) {
   )
     age--;
   return age;
+}
+async function communityProfileAllowed(userId: string, targetId: string, communityId: string) {
+  const { community } = await communityAccess(userId, communityId);
+  const [membership, hidden] = await Promise.all([
+    CommunityMembership.exists({ community: community._id, user: targetId, status: "active" }),
+    hiddenCommunityUsers(userId),
+  ]);
+  return !!membership && !hidden.includes(targetId);
 }
 export async function compatibleProfiles(userId: string) {
   const [viewer, user, ready, blocks, incoming] = await Promise.all([
@@ -419,6 +429,23 @@ export function discoveryRouter() {
       ...filter,
       user: { ...filter.user, $eq: req.params.id },
     }).limit(1);
+    let planOnly = false;
+    let communityLikeAllowed = false;
+    if (!profiles.length && typeof req.query.planId === "string") {
+      const { visibleActivity } = await import("./activities.js");
+      const plan = await visibleActivity(req.userId!, req.query.planId);
+      if (String(plan.creator) === String(req.params.id)) {
+        profiles = await Profile.find({ user: req.params.id }).limit(1);
+        planOnly = profiles.length > 0;
+      }
+    }
+    if (!profiles.length && typeof req.query.communityId === "string") {
+      if (await communityProfileAllowed(req.userId!, String(req.params.id), req.query.communityId)) {
+        profiles = await Profile.find({ user: req.params.id }).limit(1);
+        planOnly = profiles.length > 0;
+        communityLikeAllowed = planOnly && (await completion(String(req.params.id))).activated;
+      }
+    }
     const acceptedConnection = !profiles.length && await Match.exists({ users: { $all: [req.userId!, req.params.id] }, active: true });
     if (acceptedConnection) {
       const { airportPairAllowed } = await import("./airports.js");
@@ -463,7 +490,9 @@ export function discoveryRouter() {
     res.json({
       data: {
         ...card,
-        ...(acceptedConnection ? { vibeCheck: null } : {}),
+        ...(acceptedConnection || planOnly ? { vibeCheck: null } : {}),
+        planOnly,
+        communityLikeAllowed,
         mutualMatch: !!mutualMatch,
         action: own?.action === "pass" ? undefined : own?.action,
         mutual:
@@ -479,7 +508,7 @@ export function discoveryRouter() {
   });
   router.post("/:id/action", async (req: AuthedRequest, res) => {
     const body = z
-      .object({ action: z.enum(["like", "pass", "save"]) })
+      .object({ action: z.enum(["like", "pass", "save"]), communityId: z.string().optional() })
       .strict()
       .parse(req.body);
     if (
@@ -488,13 +517,14 @@ export function discoveryRouter() {
     )
       throw fail(400, "Choose another member's profile.");
     const { filter } = await compatibleProfiles(req.userId!);
-    if (
-      !(await Profile.exists({
+    const compatible = await Profile.exists({
         ...filter,
         user: { ...filter.user, $eq: req.params.id },
-      })) ||
-      !(await completion(String(req.params.id))).activated
-    )
+      });
+    const communityLike = !compatible && body.action === "like" && body.communityId &&
+      await communityProfileAllowed(req.userId!, String(req.params.id), body.communityId) &&
+      await Profile.exists({ user: req.params.id });
+    if ((!compatible && !communityLike) || !(await completion(String(req.params.id))).activated)
       throw fail(404, "Profile unavailable.");
     const swipe = await ProfileSwipe.findOneAndUpdate(
       { user: req.userId, target: req.params.id },

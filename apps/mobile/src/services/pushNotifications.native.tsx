@@ -6,7 +6,7 @@ import { demoMode } from "./api";
 // Expo Go (opened via QR code) no longer supports remote push on Android and
 // warns as soon as expo-notifications is imported, so only load it in real builds.
 const enabled =
-  Platform.OS === "android" &&
+  (Platform.OS === "android" || Platform.OS === "ios") &&
   !demoMode &&
   !isRunningInExpoGo();
 

@@ -1,6 +1,6 @@
 # Google Play in-app implementation and release handoff
 
-Implemented 19 November 2026. Contact supplied by the operator: **thousandshare.1k@gmail.com** for support, privacy and child safety. Policies identify the app as Along; no legal company name or responsible person's name was invented.
+Implemented 19 November 2026. The current support, privacy and child-safety contact is **connect@stayalong.in**. Policies identify the app as Along; no legal company name or responsible person's name was invented.
 
 ## Implemented
 

@@ -3,7 +3,7 @@ import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { authenticate, requestMember, type AuthedRequest } from "./auth.js";
-import { Block, Message, User } from "./models.js";
+import { Block, Message, User, RefreshSession } from "./models.js";
 import { config } from "./config.js";
 import { memberRateKey, rateLimitMessage } from "./rate-limits.js";
 
@@ -20,6 +20,11 @@ export const PushDevice = mongoose.model(
       token: { type: String, unique: true, required: true },
       user: { ...ref("User"), index: true },
       sessionVersion: { type: Number, required: true },
+      sessionId: {
+        type: Schema.Types.ObjectId,
+        ref: "RefreshSession",
+        index: true,
+      },
       expiresAt: {
         type: Date,
         required: true,
@@ -114,7 +119,7 @@ export function pushDevicesRouter() {
           .string()
           .max(200)
           .regex(/^(Expo|Exponent)PushToken\[[a-zA-Z0-9_-]+\]$/),
-        platform: z.literal("android"),
+        platform: z.enum(["android", "ios"]),
       })
       .strict()
       .parse(req.body);
@@ -131,6 +136,7 @@ export function pushDevicesRouter() {
             token: input.token,
             user: req.userId,
             sessionVersion: user!.sessionVersion ?? 0,
+            sessionId: req.sessionId,
             expiresAt: new Date(Date.now() + 30 * 86400000),
           },
         },
@@ -157,6 +163,15 @@ async function payloadFor(job: Job) {
     expiresAt: { $gt: new Date() },
   });
   if (!device) return null;
+  if (
+    device.sessionId &&
+    !(await RefreshSession.exists({
+      _id: device.sessionId,
+      user: job.user,
+      expiresAt: { $gt: new Date() },
+    }))
+  )
+    return null;
   const [user, actor, block] = await Promise.all([
     User.findOne({ _id: job.user, status: "active", adminRole: null }).lean(),
     User.findOne({ _id: job.actor, status: "active", adminRole: null })
@@ -222,6 +237,7 @@ async function payloadFor(job: Job) {
         conversation: job.target,
         sender: job.actor,
         readAt: null,
+        deletedAt: null,
       }))
     )
       return null;
@@ -412,6 +428,8 @@ export async function processPushJobs(
       }
       job.leaseUntil = new Date(0);
       await job.save();
+      if (job.state === "failed")
+        (await import("./observability.js")).operationalAlert("worker_failure");
     } catch (error) {
       job.attempts += 1;
       job.lastError = providerError(
@@ -423,6 +441,8 @@ export async function processPushJobs(
       );
       if (job.attempts >= 8) job.state = "failed";
       await job.save();
+      if (job.state === "failed")
+        (await import("./observability.js")).operationalAlert("worker_failure");
     }
   }
 }
@@ -438,9 +458,10 @@ export function startPushWorker() {
       return;
     running = true;
     void processPushJobs()
-      .catch(() =>
-        console.error("Push queue processing failed; retrying shortly."),
-      )
+      .catch(async () => {
+        console.error("Push queue processing failed; retrying shortly.");
+        (await import("./observability.js")).operationalAlert("worker_failure");
+      })
       .finally(() => {
         running = false;
       });

@@ -2,8 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api, demoMode } from "./api";
 import { useCompletion } from "./onboarding";
 import { useEventGroupLive } from "./communities";
+import type { ChatAttachment } from "./chat";
 export type GroupMode = "everyone" | "organiser_only";
 export type GroupMessage = {
+  attachment?: ChatAttachment | null;
   pinned?: boolean;
   deleted?: boolean;
   reply?: { name: string; text: string } | null;

@@ -16,7 +16,8 @@ process.env.CHAT_MEDIA_DIR = mediaDirectory;
 process.env.JWT_SECRET = crypto.randomBytes(48).toString("hex");
 process.env.EMAIL_VERIFICATION_REQUIRED = "false";
 const { createApp } = await import("./app.js");
-const { User, ProfileSwipe, Match, Conversation } = await import("./models.js");
+const { User, ProfileSwipe, Match, Conversation, Message } =
+  await import("./models.js");
 const { eligibleProfile } = await import("./test-fixtures.js");
 const { tokens } = await import("./auth.js");
 const app = createApp();
@@ -138,6 +139,24 @@ test("both members can message; unread counts clear when read", async () => {
   );
 });
 
+test("replies reference messages in the same conversation and only the sender can delete", async () => {
+  const original = await send("asha", conversationId, "Original private message");
+  const id = original.body.data.id;
+  const reply = await request(app).post(`/api/v1/conversations/${conversationId}/messages`).set(as("ben")).send({ text: "Reply", replyTo: id });
+  assert.equal(reply.status, 201);
+  assert.equal(reply.body.data.replyToId, id);
+  assert.equal((await request(app).post(`/api/v1/conversations/${conversationId}/messages`).set(as("ben")).send({ text: "Invalid", replyTo: new mongoose.Types.ObjectId().toString() })).status, 400);
+  assert.equal((await request(app).delete(`/api/v1/conversations/${conversationId}/messages/${id}`).set(as("ben"))).status, 404);
+  assert.equal((await request(app).delete(`/api/v1/conversations/${conversationId}/messages/${id}`).set(as("cara"))).status, 404);
+  const deleted = await request(app).delete(`/api/v1/conversations/${conversationId}/messages/${id}`).set(as("asha"));
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.data.deleted, true);
+  const stored = await Message.findById(id).lean();
+  assert.equal(stored?.text, "");
+  const thread = await request(app).get(`/api/v1/conversations/${conversationId}`).set(as("ben"));
+  assert.equal(thread.body.data.messages.find((m: { id: string }) => m.id === id).text, "This message was deleted");
+});
+
 test("members can send photos and documents that only the pair can open", async () => {
   const png = await sharp({
     create: { width: 40, height: 30, channels: 3, background: "#F47768" },
@@ -172,7 +191,7 @@ test("members can send photos and documents that only the pair can open", async 
     404,
   );
 
-  const pdf = Buffer.from("%PDF-1.4\n% Along test\n");
+  const pdf = Buffer.from("%PDF-1.4\n% Along test\n%%EOF\n");
   const doc = await request(app)
     .post(`/api/v1/conversations/${conversationId}/attachments`)
     .set(as("ben"))
@@ -218,6 +237,9 @@ test("members can send photos and documents that only the pair can open", async 
   const last = thread.body.data.messages.at(-1);
   assert.equal(last.attachment.kind, "file");
   assert.equal(last.attachment.asset, undefined);
+  assert.equal((await request(app).delete(`/api/v1/conversations/${conversationId}/messages/${doc.body.data.id}`).set(as("ben"))).status, 200);
+  assert.equal((await request(app).get(`/api/v1${link.body.data.path}`)).status, 404);
+  assert.equal((await request(app).get(`/api/v1${doc.body.data.attachment.path}`).set(as("asha"))).status, 404);
 
   // Executables, scripts and renamed files are refused.
   for (const [filename, contentType] of [
@@ -256,6 +278,37 @@ test("members can send photos and documents that only the pair can open", async 
     ).status,
     404,
   );
+});
+
+test("F02 attachment retries use the same message and reject changed bytes", async () => {
+  const send = (bytes: string) =>
+    request(app)
+      .post(`/api/v1/conversations/${conversationId}/attachments`)
+      .set(as("ben"))
+      .field("clientId", "attachment-retry-001")
+      .field("text", "Trip notes")
+      .attach("file", Buffer.from(bytes), {
+        filename: "notes.csv",
+        contentType: "text/csv",
+      });
+  const responses = await Promise.all([
+    send("Place,Day\nAirport,Monday\n"),
+    send("Place,Day\nAirport,Monday\n"),
+  ]);
+  assert.deepEqual(
+    responses.map((r) => r.status),
+    [201, 201],
+    JSON.stringify(responses.map((r) => r.body)),
+  );
+  assert.equal(responses[0]!.body.data.id, responses[1]!.body.data.id);
+  assert.equal(
+    await Message.countDocuments({
+      conversation: conversationId,
+      clientId: "attachment-retry-001",
+    }),
+    1,
+  );
+  assert.equal((await send("Changed bytes\n")).status, 409);
 });
 
 test("outsiders cannot read or post in a conversation", async () => {

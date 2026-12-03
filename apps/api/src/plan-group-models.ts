@@ -39,7 +39,16 @@ const message = new Schema(
     group: ref("PlanGroup"),
     sender: ref("User"),
     sequence: { type: Number, required: true },
-    text: { type: String, required: true, maxlength: 2000 },
+    // Empty only for a photo or file sent without a caption.
+    text: { type: String, default: "", maxlength: 2000 },
+    attachment: {
+      kind: { type: String, enum: ["image", "file"] },
+      asset: { type: String, select: false },
+      name: { type: String, maxlength: 160 },
+      mimeType: { type: String, maxlength: 120 },
+      size: Number,
+    },
+    requestHash: { type: String, select: false },
     kind: {
       type: String,
       enum: ["message", "created", "joined", "permissions", "removed"],

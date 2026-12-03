@@ -325,6 +325,10 @@ export default function CreatePlan() {
         );
         id = result._id;
         await client.invalidateQueries({ queryKey: ["activities"] });
+        if (params.communityId) {
+          await client.invalidateQueries({ queryKey: ["community-plans", params.communityId] });
+          void client.invalidateQueries({ queryKey: ["community", params.communityId] });
+        }
         await refreshPlans();
         if (result.status === "paused") {
           reset();

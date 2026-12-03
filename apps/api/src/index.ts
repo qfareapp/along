@@ -1,4 +1,15 @@
 import mongoose from "mongoose";
+import { ClientDiagnostic, operationalAlert } from "./observability.js";
+import { EmailLoginChallenge } from "./email-login-models.js";
+import { runtimeStatus } from "./runtime-status.js";
+import {
+  User,
+  Profile,
+  RefreshSession,
+  Match,
+  Conversation,
+  Message,
+} from "./models.js";
 import { createApp } from "./app.js";
 import { config } from "./config.js";
 import { initializeCategories } from "./categories.js";
@@ -30,6 +41,7 @@ import {
 } from "./community-models.js";
 
 mongoose.set("bufferCommands", false);
+runtimeStatus.initialization = "initializing";
 const shutdownController = new AbortController();
 async function connectDatabase() {
   if (!config.MONGODB_URI) {
@@ -50,6 +62,12 @@ async function connectDatabase() {
       }
       console.log("MongoDB connected");
       await Promise.all([
+        User.init(),
+        Profile.init(),
+        RefreshSession.init(),
+        Match.init(),
+        Conversation.init(),
+        Message.init(),
         PushDevice.init(),
         PushJob.init(),
         Airport.init(),
@@ -58,6 +76,8 @@ async function connectDatabase() {
         AirportNotice.init(),
         MediaDeletion.init(),
         AccountDeletion.init(),
+        ClientDiagnostic.init(),
+        EmailLoginChallenge.init(),
       ]);
       await initializeCategories();
       await initializePlay();
@@ -69,6 +89,7 @@ async function connectDatabase() {
         CommunityNotice.init(),
       ]);
       await seedCommunities();
+      runtimeStatus.initialization = "ready";
       return;
     } catch {
       if (shutdownController.signal.aborted) return;
@@ -100,9 +121,10 @@ const socialCleanup = setInterval(() => {
       cleanupDeletedAccounts(),
       cleanupCommunities(),
     ])
-      .catch(() =>
-        console.error("Social cleanup failed; retrying next minute."),
-      )
+      .catch(() => {
+        console.error("Social cleanup failed; retrying next minute.");
+        operationalAlert("worker_failure");
+      })
       .finally(() => {
         cleaningSocial = false;
       });
@@ -119,3 +141,13 @@ async function shutdown() {
 }
 process.on("SIGTERM", () => void shutdown());
 process.on("SIGINT", () => void shutdown());
+process.on("uncaughtExceptionMonitor", () => {
+  console.error(
+    JSON.stringify({
+      event: "process_crash",
+      severity: "fatal",
+      service: "along-api",
+    }),
+  );
+  operationalAlert("worker_failure");
+});

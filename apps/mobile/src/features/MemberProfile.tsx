@@ -84,7 +84,7 @@ export function MemberProfileView({
   saved?: boolean;
   mutual?: boolean;
   busy?: boolean;
-  onLike: () => void;
+  onLike?: () => void;
   onSave?: () => void;
   onChat?: () => void;
   onVibeCheck?: () => void;
@@ -366,7 +366,7 @@ export function MemberProfileView({
         {children}
 
         <View style={styles.actions}>
-          <View style={{ flex: 1 }}>
+          {(onLike || (mutual && onChat)) && <View style={{ flex: 1 }}>
             {mutual && onChat ? (
               <Button
                 variant="coral"
@@ -375,7 +375,7 @@ export function MemberProfileView({
               >
                 {`Message ${p.name}`}
               </Button>
-            ) : (
+            ) : onLike ? (
               <Button
                 variant="coral"
                 icon={liked ? "heart" : "heart-outline"}
@@ -385,8 +385,8 @@ export function MemberProfileView({
               >
                 {liked ? "Liked" : `Like ${p.name}`}
               </Button>
-            )}
-          </View>
+            ) : null}
+          </View>}
           {onSave && (
             <IconButton
               icon={saved ? "bookmark" : "bookmark-outline"}

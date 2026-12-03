@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { AppState } from "react-native";
-import { api, ApiError, clearSession, demoMode } from "./api";
+import { api, ApiError, clearSession, demoMode, isSigningOut } from "./api";
 import { useAlong } from "../store/useAlong";
 import type { Completion } from "./onboarding";
 export type Account = {
@@ -37,7 +37,11 @@ export function AccountSync() {
   const account = useCurrentAccount();
   const client = useQueryClient();
   useEffect(() => {
-    if (account.error instanceof ApiError && account.error.status === 401) {
+    if (
+      !isSigningOut() &&
+      account.error instanceof ApiError &&
+      account.error.status === 401
+    ) {
       void clearSession();
       useAlong.getState().update({ welcomed: false });
       client.clear();

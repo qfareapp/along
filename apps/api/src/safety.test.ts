@@ -45,7 +45,7 @@ test("new-app registration records explicit policy agreement and rejects an expl
   const profile = await Profile.findOne({ user: registered.body.data.user.id });
   assert.ok(profile!.consents?.termsAt);
   assert.ok(profile!.consents?.guidelinesAt);
-  assert.equal(profile!.consents?.version, "2026-11-19");
+  assert.equal(profile!.consents?.version, "2026-11-24");
 });
 
 test("general feedback and child-safety concerns are stored privately with a usable reference", async () => {

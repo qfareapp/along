@@ -150,6 +150,17 @@ export function groupMessageDto(
     id: String(message._id),
     sequence: message.sequence,
     text: message.text,
+    attachment:
+      !message.deletedAt && message.attachment?.kind
+        ? {
+            kind: message.attachment.kind,
+            name: message.attachment.name ?? "Attachment",
+            mimeType:
+              message.attachment.mimeType ?? "application/octet-stream",
+            size: message.attachment.size ?? 0,
+            path: `/plan-groups/${String(message.group)}/messages/${String(message._id)}/attachment`,
+          }
+        : null,
     deleted: !!message.deletedAt,
     pinned: !!message.pinnedAt,
     kind: message.kind,
@@ -172,6 +183,16 @@ export async function appendGroupMessage(
   session: mongoose.ClientSession,
   clientId?: string,
   replyTo?: string,
+  upload?: {
+    requestHash: string;
+    attachment: {
+      kind: "image" | "file";
+      asset: string;
+      name: string;
+      mimeType: string;
+      size: number;
+    };
+  },
 ) {
   const updated = await PlanGroup.findOneAndUpdate(
     { _id: group._id },
@@ -189,6 +210,7 @@ export async function appendGroupMessage(
         sequence: updated.lastSequence,
         ...(clientId ? { clientId } : {}),
         ...(replyTo ? { replyTo } : {}),
+        ...upload,
       },
     ],
     { session },
@@ -238,7 +260,12 @@ export async function decorateGroupMessages(
             name:
               access.members.find((u) => String(u._id) === String(r.sender))
                 ?.name ?? "Former member",
-            text: r.text.slice(0, 150),
+            text: (
+              r.text ||
+              (r.attachment?.kind === "image"
+                ? "📷 Photo"
+                : `📎 ${r.attachment?.name ?? "Attachment"}`)
+            ).slice(0, 150),
           }
         : null;
     })(),

@@ -16,7 +16,7 @@ import { useCurrentAccount } from "./account";
 import { setPushCleanup } from "./pushSession";
 
 const supported =
-  Platform.OS === "android" &&
+  (Platform.OS === "android" || Platform.OS === "ios") &&
   !demoMode &&
   Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
 let foreground: { userId?: string; path?: string; id?: string } = {};
@@ -108,17 +108,19 @@ export function PushNotifications() {
           await unregister(id).catch(() => {});
           await Notifications.dismissAllNotificationsAsync().catch(() => {});
         });
-        await Notifications.setNotificationChannelAsync("messages", {
-          name: "Messages",
-          importance: AndroidImportance.HIGH,
-          sound: "default",
-          vibrationPattern: [0, 180, 80, 180],
-        });
-        await Notifications.setNotificationChannelAsync("updates", {
-          name: "Along notifications",
-          importance: AndroidImportance.DEFAULT,
-          sound: "default",
-        });
+        if (Platform.OS === "android") {
+          await Notifications.setNotificationChannelAsync("messages", {
+            name: "Messages",
+            importance: AndroidImportance.HIGH,
+            sound: "default",
+            vibrationPattern: [0, 180, 80, 180],
+          });
+          await Notifications.setNotificationChannelAsync("updates", {
+            name: "Along notifications",
+            importance: AndroidImportance.DEFAULT,
+            sound: "default",
+          });
+        }
         let permission = await Notifications.getPermissionsAsync();
         const prompted = await AsyncStorage.getItem("along.push.prompted");
         if (
@@ -145,7 +147,7 @@ export function PushNotifications() {
           body: JSON.stringify({
             installationId: id,
             token: token.data,
-            platform: "android",
+            platform: Platform.OS,
           }),
         });
         // Logout may have started while registration was in flight.

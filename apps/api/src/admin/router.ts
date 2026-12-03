@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import { runtimeStatus } from "../runtime-status.js";
+import { emailConfigured } from "../email.js";
+import { ClientDiagnostic, requestMetrics } from "../observability.js";
 import type { Session as AdminSessionDto } from "../../../../packages/shared-types/admin.js";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -1024,6 +1027,13 @@ export function adminRouter() {
               await Message.deleteOne({ _id: report.message }, { session });
             }
             if (report.groupMessage) {
+              const message = await PlanGroupMessage.findById(
+                report.groupMessage,
+              )
+                .select("+attachment.asset")
+                .session(session);
+              if (message?.attachment?.asset)
+                await queueAsset(message.attachment.asset, session);
               await PlanGroupMessage.deleteOne(
                 { _id: report.groupMessage },
                 { session },
@@ -1155,9 +1165,18 @@ export function adminRouter() {
         uptimeSeconds: Math.floor(process.uptime()),
         now: new Date(),
         memoryMb: Math.round(process.memoryUsage().heapUsed / 1048576),
-        socketService: "not implemented",
+        socketService: runtimeStatus.sockets ? "running" : "not started",
         billing: "disabled",
-        emailDelivery: "not configured",
+        emailDelivery: emailConfigured()
+          ? "configured; delivery not probed"
+          : "not configured",
+        httpMetrics: requestMetrics(),
+        clientErrorsLastHour: await ClientDiagnostic.countDocuments({
+          createdAt: { $gte: new Date(Date.now() - 3600000) },
+        }),
+        operationsAlerts: config.OPERATIONS_ALERT_URL
+          ? "webhook configured; delivery not probed"
+          : "structured logs only; configure alert routing",
       },
     }),
   );

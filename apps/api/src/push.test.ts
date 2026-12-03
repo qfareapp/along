@@ -195,6 +195,17 @@ test("account switching reassigns one installation and skips its previous owner'
   assert.equal((await PushJob.findOne())!.state, "skipped");
 });
 
+test("iOS registrations receive queued notifications and reject unsupported platforms", async () => {
+  const body = { installationId: installations[1], token: token(1), platform: "ios" };
+  assert.equal((await request(app).put("/api/v1/push-devices").set(as(1)).send({ ...body, platform: "web" })).status, 400);
+  assert.equal((await request(app).put("/api/v1/push-devices").set(as(1)).send(body)).status, 204);
+  await enqueuePush({ key: "ios-notice", user: ids[1], actor: ids[0] });
+  await processPushJobs(transport());
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0].to, token(1));
+  assert.equal(sent[0][0].body, "1 new notification from Along");
+});
+
 test("new chat messages enqueue only the recipient and do not expose private text on the lock screen", async () => {
   await register(0);
   await register(1);
