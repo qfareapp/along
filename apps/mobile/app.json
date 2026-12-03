@@ -68,7 +68,8 @@
           "cameraPermission": "Take a photo to send in a chat.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-status-bar"
     ],
     "extra": {
       "router": {
