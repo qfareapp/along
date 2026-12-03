@@ -479,8 +479,10 @@ test(
         });
         assert(blocked.error);
       } catch (error) {
-        assert.match((error as Error).message, /disconnected/);
         assert(clients[1].disconnected);
+        // The server may close the socket before the acknowledgement arrives.
+        // Socket.IO can report either a disconnect or the acknowledgement timeout.
+        assert.match((error as Error).message, /disconnected|timed out/);
       }
       assert.equal(
         (await GameSession.findById(id).select("+answers"))!.answers.length,
