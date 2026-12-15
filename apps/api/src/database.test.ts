@@ -100,7 +100,7 @@ test("real Mongo: authentication, rotation, ownership, privacy and block enforce
     403,
   );
   // Test fixture verification only; the public API has no verification bypass.
-  await User.updateMany({}, { emailVerified: true });
+  await User.updateMany({}, { emailVerified: true, identityVerified: true });
   await eligibleProfile(alice.user.id);
   await eligibleProfile(bob.user.id);
   const created = await request(app)

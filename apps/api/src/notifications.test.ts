@@ -43,6 +43,7 @@ before(
         email: `member${i}@example.test`,
         birthDate: "1997-01-01",
         passwordHash: "fixture",
+        identityVerified: true,
       });
       ids.push(String(user._id));
       auth.push(`Bearer ${(await tokens(String(user._id))).accessToken}`);
