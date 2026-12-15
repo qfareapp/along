@@ -57,6 +57,7 @@ before(
         name: `Plan member ${i}`,
         email: `plan${i}@example.test`,
         birthDate: "1997-01-01",
+        identityVerified: true,
         passwordHash: "fixture",
       });
       ids.push(String(user._id));

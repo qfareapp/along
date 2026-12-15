@@ -199,6 +199,9 @@ export function PushNotifications() {
             "liked-me",
             "social",
             "vibe-checks",
+            "experience-attendance",
+            "experience-bookings",
+            "experience-proposals",
           ].includes(String(query.queryKey[0])),
       });
     });
@@ -215,7 +218,8 @@ export function PushNotifications() {
       return;
     const validId = (value: unknown): value is string =>
       typeof value === "string" && /^[a-f0-9]{24}$/i.test(value);
-    if (data.kind === "message" && validId(data.conversationId))
+    if (data.kind === "experience") router.push("/experiences");
+    else if (data.kind === "message" && validId(data.conversationId))
       router.push(`/conversation?id=${data.conversationId}`);
     else if (data.kind === "group" && validId(data.groupId))
       router.push(`/plan-group?id=${data.groupId}`);

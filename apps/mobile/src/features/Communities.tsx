@@ -1,3 +1,9 @@
+import {
+  isVisibleEvent,
+  isVisiblePlan,
+  useVisibilityClock,
+} from "../services/eventVisibility";
+import { useManualRefresh } from "../services/manualRefresh";
 import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -55,7 +61,9 @@ import {
 import { PlanRecord, useDebounced, usePlanCategories } from "../services/plans";
 import DateTimeField from "../components/DateTimeField";
 import { MemberPhoto } from "./LiveDiscover";
+import { ChatBackground } from "../components/ChatBackground";
 import { PeoplePlanCard, categoryCovers } from "./PlanComponents";
+import { EventCard, type Event } from "./Experiences";
 
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
 const communityIcon = (icon: string): IconName =>
@@ -610,6 +618,7 @@ export function CommunityPicker({
   onClose: () => void;
 }) {
   const query = useCommunities("all", "", visible);
+  const manualRefresh = useManualRefresh();
   const items = query.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <Sheet
@@ -643,8 +652,8 @@ export function CommunityPicker({
         style={{ flexGrow: 0 }}
         contentContainerStyle={{ gap: 14, paddingVertical: 6 }}
         showsVerticalScrollIndicator={false}
-        refreshing={query.isRefetching}
-        onRefresh={() => void query.refetch()}
+        refreshing={manualRefresh.refreshing}
+        onRefresh={() => manualRefresh.run(() => query.refetch())}
         renderItem={({ item }) => (
           <CommunityCard
             item={item}
@@ -685,6 +694,7 @@ export function CommunityPicker({
 /* --------------------------- Communities list --------------------------- */
 
 export function CommunitiesScreen() {
+  const manualRefresh = useManualRefresh();
   const [scope, setScope] = useState("all"),
     [search, setSearch] = useState("");
   const query = useCommunities(scope, useDebounced(search));
@@ -696,8 +706,8 @@ export function CommunitiesScreen() {
         contentContainerStyle={s.listContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshing={query.isRefetching}
-        onRefresh={() => void query.refetch()}
+        refreshing={manualRefresh.refreshing}
+        onRefresh={() => manualRefresh.run(() => query.refetch())}
         ItemSeparatorComponent={() => <View style={{ height: 16 }} />}
         ListHeaderComponent={
           <View style={{ gap: 14, marginBottom: 18 }}>
@@ -1148,7 +1158,9 @@ function CommunityChat({
   community: Community;
   focused: boolean;
 }) {
+  const manualRefresh = useManualRefresh();
   const client = useQueryClient();
+  const account = useCurrentAccount();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardVisible();
   const query = useInfiniteQuery({
@@ -1234,177 +1246,186 @@ function CommunityChat({
         </View>
       )}
       {query.isPending && <Loading />}
-      <FlatList
-        ref={list}
-        data={items}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 14,
-          paddingBottom: 12,
-          gap: 14,
-          flexGrow: 1,
-        }}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        refreshing={query.isRefetching}
-        onRefresh={() => void query.refetch()}
-        ListHeaderComponent={
-          query.hasNextPage ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Load earlier messages"
-              disabled={query.isFetchingNextPage}
-              onPress={() => void query.fetchNextPage()}
-              style={s.earlier}
-            >
-              {query.isFetchingNextPage ? (
-                <ActivityIndicator color={c.teal} size="small" />
-              ) : (
-                <>
-                  <Ionicons name="arrow-up" size={14} color={c.teal} />
-                  <Text style={s.earlierText}>Earlier messages</Text>
-                </>
-              )}
-            </Pressable>
-          ) : items.length ? (
-            <View style={s.chatIntro}>
-              <Ionicons name="lock-closed-outline" size={13} color={c.muted} />
-              <Text style={s.chatIntroText}>
-                You see messages from when you joined. Be kind and keep private
-                details private.
-              </Text>
-            </View>
-          ) : undefined
-        }
-        ListEmptyComponent={
-          !query.isPending && !query.error ? (
-            <Empty
-              icon="chatbubbles-outline"
-              title="Start the conversation"
-              description="Say hello to your community. Be kind and keep private details private."
-            />
-          ) : undefined
-        }
-        renderItem={({ item }) => (
-          <View
-            style={[s.messageRow, item.own && { flexDirection: "row-reverse" }]}
-          >
-            {!item.own && (
-              <MemberPhoto
-                id={item.sender.photoId ?? undefined}
-                style={s.messageAvatar}
-              />
-            )}
-            <View
-              style={{
-                maxWidth: "80%",
-                gap: 4,
-                alignItems: item.own ? "flex-end" : "flex-start",
-              }}
-            >
-              {!item.own && (
-                <Text style={s.senderName} numberOfLines={1}>
-                  {item.sender.name}
-                </Text>
-              )}
+      <ChatBackground>
+        <FlatList
+          ref={list}
+          data={items}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 14,
+            paddingBottom: 12,
+            gap: 14,
+            flexGrow: 1,
+          }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshing={manualRefresh.refreshing}
+          onRefresh={() => manualRefresh.run(() => query.refetch())}
+          ListHeaderComponent={
+            query.hasNextPage ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Message from ${item.sender.name}. ${item.text}. Tap for actions.`}
-                accessibilityHint={item.deleted ? undefined : "Opens actions"}
-                disabled={item.deleted}
-                onPress={() => {
-                  setSelected(item);
-                  setReport(false);
-                }}
-                onLongPress={() => {
-                  setSelected(item);
-                  setReport(false);
-                }}
-                style={({ pressed }) => [
-                  s.bubble,
-                  item.own ? s.bubbleOwn : s.bubbleOther,
-                  item.pinned && s.bubblePinned,
-                  item.deleted && s.bubbleDeleted,
-                  pressed && { opacity: 0.85 },
-                ]}
+                accessibilityLabel="Load earlier messages"
+                disabled={query.isFetchingNextPage}
+                onPress={() => void query.fetchNextPage()}
+                style={s.earlier}
               >
-                {item.pinned && (
-                  <View style={s.inlineRow}>
-                    <Ionicons
-                      name="pin"
-                      size={12}
-                      color={item.own ? c.white : c.teal}
-                    />
-                    <Text
-                      style={[
-                        s.pinnedText,
-                        item.own && { color: "rgba(255,255,255,0.9)" },
-                      ]}
-                    >
-                      Pinned announcement
-                    </Text>
-                  </View>
+                {query.isFetchingNextPage ? (
+                  <ActivityIndicator color={c.teal} size="small" />
+                ) : (
+                  <>
+                    <Ionicons name="arrow-up" size={14} color={c.teal} />
+                    <Text style={s.earlierText}>Earlier messages</Text>
+                  </>
                 )}
-                {item.reply && (
-                  <View style={[s.quote, item.own && s.quoteOwn]}>
-                    <Text
-                      style={[s.quoteName, item.own && { color: c.white }]}
-                      numberOfLines={1}
-                    >
-                      {item.reply.name}
-                    </Text>
-                    <Text
-                      numberOfLines={2}
-                      style={[
-                        s.quoteText,
-                        item.own && { color: "rgba(255,255,255,0.85)" },
-                      ]}
-                    >
-                      {item.reply.text}
-                    </Text>
-                  </View>
+              </Pressable>
+            ) : items.length ? (
+              <View style={s.chatIntro}>
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={13}
+                  color={c.muted}
+                />
+                <Text style={s.chatIntroText}>
+                  You see messages from when you joined. Be kind and keep
+                  private details private.
+                </Text>
+              </View>
+            ) : undefined
+          }
+          ListEmptyComponent={
+            !query.isPending && !query.error ? (
+              <Empty
+                icon="chatbubbles-outline"
+                title="Start the conversation"
+                description="Say hello to your community. Be kind and keep private details private."
+              />
+            ) : undefined
+          }
+          renderItem={({ item }) => (
+            <View
+              style={[
+                s.messageRow,
+                item.own && { flexDirection: "row-reverse" },
+              ]}
+            >
+              {!item.own && (
+                <MemberPhoto
+                  id={item.sender.photoId ?? undefined}
+                  style={s.messageAvatar}
+                />
+              )}
+              <View
+                style={{
+                  maxWidth: "80%",
+                  gap: 4,
+                  alignItems: item.own ? "flex-end" : "flex-start",
+                }}
+              >
+                {!item.own && (
+                  <Text style={s.senderName} numberOfLines={1}>
+                    {item.sender.name}
+                  </Text>
                 )}
-                <Text
-                  selectable
-                  style={[
-                    text.body,
-                    item.own && { color: c.white },
-                    item.deleted && { color: c.muted, fontStyle: "italic" },
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Message from ${item.sender.name}. ${item.text}. Tap for actions.`}
+                  accessibilityHint={item.deleted ? undefined : "Opens actions"}
+                  disabled={item.deleted}
+                  onPress={() => {
+                    setSelected(item);
+                    setReport(false);
+                  }}
+                  onLongPress={() => {
+                    setSelected(item);
+                    setReport(false);
+                  }}
+                  style={({ pressed }) => [
+                    s.bubble,
+                    item.own ? s.bubbleOwn : s.bubbleOther,
+                    item.pinned && s.bubblePinned,
+                    item.deleted && s.bubbleDeleted,
+                    pressed && { opacity: 0.85 },
                   ]}
                 >
-                  {item.text}
-                </Text>
-              </Pressable>
-              <View
-                style={[
-                  s.inlineRow,
-                  { gap: 6, flexWrap: "wrap" },
-                  item.own && { justifyContent: "flex-end" },
-                ]}
-              >
-                {item.reactions.map((r) => (
-                  <View
-                    key={r.emoji}
-                    style={[s.reaction, r.own && s.reactionOwn]}
+                  {item.pinned && (
+                    <View style={s.inlineRow}>
+                      <Ionicons
+                        name="pin"
+                        size={12}
+                        color={item.own ? c.white : c.teal}
+                      />
+                      <Text
+                        style={[
+                          s.pinnedText,
+                          item.own && { color: "rgba(255,255,255,0.9)" },
+                        ]}
+                      >
+                        Pinned announcement
+                      </Text>
+                    </View>
+                  )}
+                  {item.reply && (
+                    <View style={[s.quote, item.own && s.quoteOwn]}>
+                      <Text
+                        style={[s.quoteName, item.own && { color: c.white }]}
+                        numberOfLines={1}
+                      >
+                        {item.reply.name}
+                      </Text>
+                      <Text
+                        numberOfLines={2}
+                        style={[
+                          s.quoteText,
+                          item.own && { color: "rgba(255,255,255,0.85)" },
+                        ]}
+                      >
+                        {item.reply.text}
+                      </Text>
+                    </View>
+                  )}
+                  <Text
+                    selectable
+                    style={[
+                      text.body,
+                      item.own && { color: c.white },
+                      item.deleted && { color: c.muted, fontStyle: "italic" },
+                    ]}
                   >
-                    <Text style={{ fontSize: 12 }}>{r.emoji}</Text>
-                    <Text
-                      style={[
-                        s.reactionCount,
-                        r.own && { color: c.teal, fontWeight: "700" },
-                      ]}
+                    {item.text}
+                  </Text>
+                </Pressable>
+                <View
+                  style={[
+                    s.inlineRow,
+                    { gap: 6, flexWrap: "wrap" },
+                    item.own && { justifyContent: "flex-end" },
+                  ]}
+                >
+                  {item.reactions.map((r) => (
+                    <View
+                      key={r.emoji}
+                      style={[s.reaction, r.own && s.reactionOwn]}
                     >
-                      {r.count}
-                    </Text>
-                  </View>
-                ))}
-                <Text style={s.time}>{formatChatTime(item.createdAt)}</Text>
+                      <Text style={{ fontSize: 12 }}>{r.emoji}</Text>
+                      <Text
+                        style={[
+                          s.reactionCount,
+                          r.own && { color: c.teal, fontWeight: "700" },
+                        ]}
+                      >
+                        {r.count}
+                      </Text>
+                    </View>
+                  ))}
+                  <Text style={s.time}>{formatChatTime(item.createdAt)}</Text>
+                </View>
               </View>
             </View>
-          </View>
-        )}
-      />
+          )}
+        />
+      </ChatBackground>
       <View
         style={[
           s.composer,
@@ -1433,34 +1454,73 @@ function CommunityChat({
             </Pressable>
           </View>
         )}
-        <View style={s.composerRow}>
-          <TextInput
-            accessibilityLabel="Message"
-            value={draft}
-            onChangeText={setDraft}
-            maxLength={2000}
-            multiline
-            placeholder="Say something kind…"
-            placeholderTextColor="#95928D"
-            style={s.composerInput}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={busy ? "Sending" : "Send message"}
-            disabled={!draft.trim() || busy}
-            onPress={() => void send()}
-            style={[
-              s.sendButton,
-              { backgroundColor: draft.trim() ? c.coralBright : "#DDCFC3" },
-            ]}
+        {account.data?.user.identityVerified ||
+        account.data?.user.photoMatched ? (
+          <View style={s.composerRow}>
+            <TextInput
+              accessibilityLabel="Message"
+              value={draft}
+              onChangeText={setDraft}
+              maxLength={2000}
+              multiline
+              placeholder="Say something kind…"
+              placeholderTextColor="#95928D"
+              style={s.composerInput}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={busy ? "Sending" : "Send message"}
+              disabled={!draft.trim() || busy}
+              onPress={() => void send()}
+              style={[
+                s.sendButton,
+                { backgroundColor: draft.trim() ? c.coralBright : "#DDCFC3" },
+              ]}
+            >
+              {busy && !selected ? (
+                <ActivityIndicator color={c.white} size="small" />
+              ) : (
+                <Ionicons name="send" size={19} color={c.white} />
+              )}
+            </Pressable>
+          </View>
+        ) : account.isPending ? (
+          <Notice>Checking photo match status…</Notice>
+        ) : (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              padding: 12,
+              borderRadius: 16,
+              backgroundColor: "#FFF1EA",
+              borderWidth: 1,
+              borderColor: "#FFD9CC",
+            }}
           >
-            {busy && !selected ? (
-              <ActivityIndicator color={c.white} size="small" />
-            ) : (
-              <Ionicons name="send" size={19} color={c.white} />
-            )}
-          </Pressable>
-        </View>
+            <Ionicons name="shield-checkmark" size={22} color={c.coralBright} />
+            <Text style={[text.muted, { flex: 1, fontSize: 13 }]}>
+              Get verified to send messages in this community.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Verify now"
+              onPress={() => router.push("/verify")}
+              style={({ pressed }) => ({
+                paddingHorizontal: 16,
+                paddingVertical: 10,
+                borderRadius: 14,
+                backgroundColor: c.coralBright,
+                opacity: pressed ? 0.85 : 1,
+              })}
+            >
+              <Text style={{ color: c.white, fontWeight: "700", fontSize: 14 }}>
+                Verify now
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </View>
       <Sheet visible={!!selected} onClose={closeSheet} label="Message actions">
         <ScrollView
@@ -1616,7 +1676,85 @@ function CommunityChat({
 
 /* ------------------------------ Plans tab ------------------------------ */
 
+function SponsoredCommunityEvents({ id }: { id: string }) {
+  const now = useVisibilityClock();
+  const client = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [menus, setMenus] = useState<Record<string, boolean>>({});
+  const query = useInfiniteQuery({
+    queryKey: ["community-sponsored-events", id],
+    initialPageParam: "",
+    queryFn: ({ pageParam }) =>
+      api<{ items: Event[]; next: string | null }>(
+        `/experience-redemptions/events?communityId=${encodeURIComponent(id)}${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`,
+      ),
+    getNextPageParam: (page) => page.next ?? undefined,
+    retry: false,
+    refetchInterval: 15000,
+  });
+  const events = (query.data?.pages.flatMap((page) => page.items) ?? []).filter(
+    (event) => isVisibleEvent(event, now),
+  );
+  async function change(event: Event, action: "join" | "leave" | "save") {
+    if (busy) return;
+    setBusy(event.id);
+    setError("");
+    try {
+      await api(`/experience-redemptions/events/${event.id}/${action}`, {
+        method: "POST",
+        body: JSON.stringify(action === "save" ? { saved: !event.saved } : {}),
+      });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["community-sponsored-events"] }),
+        client.invalidateQueries({ queryKey: ["experience-events"] }),
+      ]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not update this event.");
+    } finally {
+      setBusy(null);
+    }
+  }
+  if (!events.length && !query.hasNextPage && !query.isPending && !query.error)
+    return null;
+  return (
+    <View style={{ gap: 12 }}>
+      <Text style={text.title}>Sponsored experiences</Text>
+      {error ? <Notice>{error}</Notice> : null}
+      {query.error ? <Notice>{query.error.message}</Notice> : null}
+      {query.isPending ? <ActivityIndicator color={c.teal} /> : null}
+      {events.map((event) => (
+        <EventCard
+          key={event.id}
+          event={event}
+          busy={!!busy}
+          menuOpen={!!menus[event.id]}
+          onMenu={() =>
+            setMenus((current) => ({
+              ...current,
+              [event.id]: !current[event.id],
+            }))
+          }
+          onToggle={() => void change(event, event.joined ? "leave" : "join")}
+          onSave={() => void change(event, "save")}
+        />
+      ))}
+      {query.hasNextPage ? (
+        <Button
+          variant="outline"
+          disabled={query.isFetchingNextPage}
+          onPress={() => void query.fetchNextPage()}
+        >
+          Show more experiences
+        </Button>
+      ) : null}
+    </View>
+  );
+}
+
 function CommunityEvents({ id, joined }: { id: string; joined: boolean }) {
+  const manualRefresh = useManualRefresh();
+  const now = useVisibilityClock();
   const [section, setSection] = useState("upcoming"),
     [search, setSearch] = useState(""),
     [city, setCity] = useState(""),
@@ -1657,16 +1795,21 @@ function CommunityEvents({ id, joined }: { id: string; joined: boolean }) {
     activeFilters > 0 || available || !!city.trim() || !!search.trim();
   return (
     <FlatList
-      data={query.data?.pages.flatMap((p) => p.items) ?? []}
+      data={(query.data?.pages.flatMap((p) => p.items) ?? []).filter(
+        (plan) => section === "mine" || isVisiblePlan(plan, now),
+      )}
       keyExtractor={(item) => item._id}
       contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
       ItemSeparatorComponent={() => <View style={{ height: 14 }} />}
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
-      refreshing={query.isRefetching}
-      onRefresh={() => void query.refetch()}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => query.refetch())}
       ListHeaderComponent={
         <View style={{ gap: 12, marginBottom: 16 }}>
+          {process.env.EXPO_PUBLIC_EXPERIENCES_ENABLED === "true" && (
+            <SponsoredCommunityEvents id={id} />
+          )}
           {joined && (
             <Pressable
               accessibilityRole="button"
@@ -1863,6 +2006,7 @@ function CommunityMembers({
   id: string;
   moderator: boolean;
 }) {
+  const manualRefresh = useManualRefresh();
   const client = useQueryClient();
   const account = useCurrentAccount();
   const [search, setSearch] = useState("");
@@ -1934,8 +2078,8 @@ function CommunityMembers({
         ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshing={query.isRefetching}
-        onRefresh={() => void query.refetch()}
+        refreshing={manualRefresh.refreshing}
+        onRefresh={() => manualRefresh.run(() => query.refetch())}
         ListHeaderComponent={
           <View style={{ gap: 12, marginBottom: 16 }}>
             <SearchBar
@@ -2044,9 +2188,12 @@ function CommunityMembers({
           <Button
             icon="person-circle-outline"
             onPress={() => {
-              if (selected) router.push(selected.id === account.data?.user._id
-                ? "/(tabs)/profile"
-                : `/person?id=${selected.id}&communityId=${id}`);
+              if (selected)
+                router.push(
+                  selected.id === account.data?.user._id
+                    ? "/(tabs)/profile"
+                    : `/person?id=${selected.id}&communityId=${id}`,
+                );
               setSelected(null);
             }}
           >
@@ -2145,6 +2292,7 @@ const statusTone = (status: string): Tone =>
         : "muted";
 
 export function CommunityParticipants() {
+  const manualRefresh = useManualRefresh();
   const { id, planId } = useLocalSearchParams<{ id: string; planId: string }>();
   const client = useQueryClient();
   const [error, setError] = useState("");
@@ -2194,8 +2342,8 @@ export function CommunityParticipants() {
   ).length;
   return (
     <Screen
-      refreshing={query.isRefetching}
-      onRefresh={() => void query.refetch()}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => query.refetch())}
     >
       <Header
         back
@@ -2285,6 +2433,7 @@ export function CommunityParticipants() {
 /* ---------------------------- Updates inbox ---------------------------- */
 
 export function CommunityUpdates() {
+  const manualRefresh = useManualRefresh();
   const query = useQuery({
     queryKey: ["community-notices"],
     queryFn: () =>
@@ -2295,8 +2444,8 @@ export function CommunityUpdates() {
   const unread = query.data?.filter((n) => !n.read).length ?? 0;
   return (
     <Screen
-      refreshing={query.isRefetching}
-      onRefresh={() => void query.refetch()}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => query.refetch())}
     >
       <Header
         back
@@ -2379,6 +2528,7 @@ const severityTone = (severity: string): Tone =>
       : "muted";
 
 export function CommunityReports() {
+  const manualRefresh = useManualRefresh();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [reason, setReason] = useState(""),
     [error, setError] = useState(""),
@@ -2412,8 +2562,8 @@ export function CommunityReports() {
   const count = query.data?.length ?? 0;
   return (
     <Screen
-      refreshing={query.isRefetching}
-      onRefresh={() => void query.refetch()}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => query.refetch())}
     >
       <Header
         back

@@ -100,6 +100,7 @@ before(
         name: i ? `Traveller ${i}` : "Trip organiser",
         email: `group-${i}@example.test`,
         birthDate: "1997-01-01",
+        identityVerified: true,
         passwordHash: "fixture",
       });
       ids.push(String(user._id));
@@ -378,6 +379,10 @@ test("retrying a message concurrently persists one message and rejects altered r
   );
   assert.equal(replies[0].body.data.id, replies[1].body.data.id);
   assert.equal(await PlanGroupMessage.countDocuments({ clientId: key }), 1);
+  const ownThread = await get(`/${id}`, 1);
+  const ownerThread = await get(`/${id}`, 0);
+  assert.equal(ownThread.body.data.messages.find((message: {id:string}) => message.id === replies[0].body.data.id).clientId, key);
+  assert.equal(ownerThread.body.data.messages.find((message: {id:string}) => message.id === replies[0].body.data.id).clientId, null);
   assert.equal((await PlanGroup.findById(id))!.lastSequence, 2);
   assert.equal((await send(id, 1, key, "Different message")).status, 409);
 });
@@ -431,10 +436,16 @@ test("unread counts and read positions are per member and cannot skip future mes
   for (const who of [0, 1, 2])
     await post(`/${id}/read`, { throughSequence: 999999 }, who);
   await send(id, 1);
+  const beforeReceipt = (await get(`/${id}`, 1)).body.data.messages.find((m: { sequence: number }) => m.sequence === 2);
+  assert.equal(beforeReceipt.readByCount, 0);
   assert.equal((await get("", 0)).body.data[0].unread, 1);
   assert.equal((await get("", 1)).body.data[0].unread, 0);
   assert.equal((await get("", 2)).body.data[0].unread, 1);
   await post(`/${id}/read`, { throughSequence: 2 }, 2);
+  const afterReceipt = (await get(`/${id}`, 1)).body.data.messages.find((m: { sequence: number }) => m.sequence === 2);
+  assert.equal(afterReceipt.readByCount, 1);
+  const recipientView = (await get(`/${id}`, 2)).body.data.messages.find((m: { sequence: number }) => m.sequence === 2);
+  assert.equal(recipientView.readByCount, undefined);
   assert.equal((await get("", 2)).body.data[0].unread, 0);
   assert.equal((await get("", 0)).body.data[0].unread, 1);
   await send(id, 1);

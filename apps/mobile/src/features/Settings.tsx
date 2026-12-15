@@ -21,7 +21,7 @@ import {
   text,
 } from "../components/ui";
 import { useAlong } from "../store/useAlong";
-import { api, signOutSession, demoMode } from "../services/api";
+import { api, signOutSession, UnsentMessagesError, demoMode } from "../services/api";
 import { colors as c } from "../theme";
 import { useOnboarding } from "../store/useOnboarding";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,20 +36,20 @@ export function Settings() {
   const [notificationError, setNotificationError] = useState("");
   const [signoutError, setSignoutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
-  async function signout() {
+  const [unsentCount, setUnsentCount] = useState(0);
+  async function signout(discardUnsent = false) {
     if (signingOut) return;
     setSigningOut(true);
     setSignoutError("");
     try {
-      await signOutSession();
+      await signOutSession(discardUnsent);
       useOnboarding.getState().reset();
       client.clear();
       state.reset();
       router.replace("/");
-    } catch {
-      setSignoutError(
-        "Could not sign out securely. Please reconnect and try again.",
-      );
+    } catch (error) {
+      if (error instanceof UnsentMessagesError) setUnsentCount(error.count);
+      else setSignoutError("Could not sign out securely or check unsent messages. Please try again.");
     } finally {
       setSigningOut(false);
     }
@@ -174,6 +174,15 @@ export function Settings() {
           />
         )}
       </Section>
+      {unsentCount > 0 && (
+        <View style={{ marginTop: 12, gap: 10 }}>
+          <Notice>
+            You have {unsentCount} unsent {unsentCount === 1 ? "message" : "messages"} on this device. Signing out will permanently remove {unsentCount === 1 ? "it" : "them"}. Stay signed in to retry, or discard and sign out.
+          </Notice>
+          <Button variant="outline" onPress={() => setUnsentCount(0)} disabled={signingOut}>Stay signed in</Button>
+          <Button variant="coral" onPress={() => void signout(true)} disabled={signingOut}>Discard and sign out</Button>
+        </View>
+      )}
       {confirm && (
         <View style={{ marginTop: 6 }}>
           <Notice>

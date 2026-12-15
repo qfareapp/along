@@ -1,3 +1,7 @@
+import {
+  ExperienceEvent,
+  ExperienceDiscussionMessage,
+} from "./experience-models.js";
 import crypto from "node:crypto";
 import { EmailLoginChallenge } from "./email-login-models.js";
 import mongoose, { Schema } from "mongoose";
@@ -48,6 +52,16 @@ import {
   CommunityNotice,
 } from "./community-models.js";
 import { communityEvents } from "./community-service.js";
+import {
+  ExperienceAttendance,
+  ExperienceAttendancePin,
+  ExperienceBooking,
+  ExperienceBookingProposal,
+  ExperienceBranchStaff,
+  ExperienceCoupon,
+  ExperienceRedemption,
+  ExperienceRedemptionRequest,
+} from "./experience-models.js";
 
 const day = 86400000;
 const mediaSchema = new Schema(
@@ -137,11 +151,73 @@ export async function eraseAccount(userId: string, now = new Date()) {
       { upsert: true, session },
     );
 
+    // Disable any outstanding experience booking before removing its member data.
+    const affectedBookings = await ExperienceBooking.find({
+      confirmedMembers: user._id,
+    })
+      .select("_id")
+      .session(session)
+      .lean();
+    const bookingIds = affectedBookings.map((item) => item._id);
+    if (bookingIds.length) {
+      await ExperienceBooking.updateMany(
+        { _id: { $in: bookingIds } },
+        {
+          $set: { status: "cancelled" },
+          $pull: { confirmedMembers: user._id },
+        },
+        { session },
+      );
+      await ExperienceCoupon.updateMany(
+        {
+          booking: { $in: bookingIds },
+          status: { $in: ["GENERATED", "REDEMPTION_PENDING"] },
+        },
+        { $set: { status: "REVOKED", activeRequest: null } },
+        { session },
+      );
+      await ExperienceRedemptionRequest.updateMany(
+        {
+          booking: { $in: bookingIds },
+          status: { $in: ["AWAITING_APPROVAL", "APPROVAL_THRESHOLD_MET"] },
+        },
+        { $set: { status: "CANCELLED" } },
+        { session },
+      );
+    }
+    await ExperienceRedemptionRequest.updateMany(
+      { eligibleMembers: user._id },
+      { $pull: { eligibleMembers: user._id } },
+      { session },
+    );
+    await ExperienceEvent.updateMany(
+      { $or: [{ attendees: user._id }, { savedBy: user._id }] },
+      { $pull: { attendees: user._id, savedBy: user._id } },
+      { session },
+    );
+    await ExperienceAttendance.deleteMany({ member: user._id }, { session });
+    await ExperienceAttendancePin.deleteMany({ member: user._id }, { session });
+    await ExperienceBookingProposal.deleteMany(
+      { organizer: user._id },
+      { session },
+    );
+    await ExperienceBranchStaff.deleteMany({ user: user._id }, { session });
+    await ExperienceRedemptionRequest.updateMany(
+      { staffId: user._id },
+      { $unset: { staffId: "" } },
+      { session },
+    );
+    await ExperienceRedemption.updateMany(
+      { staffId: user._id },
+      { $unset: { staffId: "" } },
+      { session },
+    );
+
     const photos = await ProfilePhoto.find({ owner: user._id })
       .select("+cloudinaryPublicId")
       .session(session);
     const moments = await SocialMoment.find({ author: user._id })
-      .select("+media")
+      .select("+media +extraMedia")
       .session(session);
     const messages = await Message.find({ sender: user._id })
       .select("+attachment.asset")
@@ -150,7 +226,8 @@ export async function eraseAccount(userId: string, now = new Date()) {
       if (photo.cloudinaryPublicId)
         await queueAsset(`cloudinary:${photo.cloudinaryPublicId}`, session);
     for (const moment of moments)
-      if (moment.media) await queueAsset(moment.media, session);
+      for (const asset of [moment.media, ...(moment.extraMedia ?? [])])
+        if (asset) await queueAsset(asset, session);
     for (const message of messages)
       if (message.attachment?.asset)
         await queueAsset(message.attachment.asset, session);
@@ -254,6 +331,10 @@ export async function eraseAccount(userId: string, now = new Date()) {
       { session },
     );
     await CommunityMessage.deleteMany({ sender: user._id }, { session });
+    await ExperienceDiscussionMessage.deleteMany(
+      { sender: user._id },
+      { session },
+    );
     await CommunityMembership.deleteMany({ user: user._id }, { session });
     await CommunityNotice.deleteMany(
       { $or: [{ recipient: user._id }, { actor: user._id }] },

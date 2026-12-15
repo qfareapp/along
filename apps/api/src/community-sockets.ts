@@ -9,6 +9,8 @@ import {
 } from "./community-service.js";
 import { communityMessageInput } from "./communities.js";
 import { authorisePlanGroup } from "./plan-group-service.js";
+import { openConversation } from "./chat.js";
+import { chatEvents } from "./chat-events.js";
 
 /** Sockets carry invalidations, not message bodies: REST always reapplies blocks and history boundaries. */
 export function attachCommunitySockets(io: Server) {
@@ -87,6 +89,18 @@ export function attachCommunitySockets(io: Server) {
         }, ack),
     );
     socket.on(
+      "chat:subscribe",
+      (input: unknown, ack?: (r: unknown) => void) =>
+        void run(async () => {
+          const { conversationId } = z.object({ conversationId: z.string().regex(/^[a-f\d]{24}$/i) }).strict().parse(input);
+          await openConversation(socket.data.userId, conversationId);
+          for (const room of socket.rooms)
+            if (room.startsWith("chat:")) await socket.leave(room);
+          await socket.join(`chat:${conversationId}`);
+          return { conversationId };
+        }, ack),
+    );
+    socket.on(
       "community:message:send",
       (input: unknown, ack?: (r: unknown) => void) =>
         void run(async () => {
@@ -133,6 +147,26 @@ export function attachCommunitySockets(io: Server) {
   const groupChanged = (id: string) => {
     void publishGroup(id).catch(() => {});
   };
+  const publishChat = async (id: string, notify: boolean) => {
+    const sockets = await namespace.in(`chat:${id}`).fetchSockets();
+    await Promise.all(sockets.map(async (socket) => {
+      try {
+        await verifyMemberToken(socket.data.token);
+        await openConversation(socket.data.userId, id);
+        if (notify) socket.emit("chat:changed", { conversationId: id });
+      } catch {
+        await socket.leave(`chat:${id}`);
+        socket.emit("chat:access-revoked", { conversationId: id });
+      }
+    }));
+  };
+  const chatChanged = (id: string) => { void publishChat(id, true).catch(() => {}); };
+  function recheckChats() {
+    const ids = new Set([...namespace.sockets.values()].flatMap((socket) =>
+      [...socket.rooms].filter((room) => room.startsWith("chat:")).map((room) => room.slice(5)),
+    ));
+    for (const id of ids) void publishChat(id, false).catch(() => {});
+  }
   function recheckEvents() {
     const groups = new Set(
       [...namespace.sockets.values()].flatMap((s) =>
@@ -153,7 +187,9 @@ export function attachCommunitySockets(io: Server) {
     );
     for (const id of ids) changed(id);
     recheckEvents();
+    recheckChats();
   };
+  chatEvents.on("changed", chatChanged);
   communityEvents.on("changed", changed);
   communityEvents.on("group-changed", groupChanged);
   communityEvents.on("privacy-changed", privacyChanged);
@@ -174,10 +210,12 @@ export function attachCommunitySockets(io: Server) {
       ),
     );
     for (const id of groups) groupChanged(id);
+    recheckChats();
   }, 10000);
   timer.unref();
   return () => {
     clearInterval(timer);
+    chatEvents.off("changed", chatChanged);
     communityEvents.off("changed", changed);
     communityEvents.off("group-changed", groupChanged);
     communityEvents.off("privacy-changed", privacyChanged);

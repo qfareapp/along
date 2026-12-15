@@ -17,6 +17,8 @@ import { authenticate, digest, type AuthedRequest } from "./auth.js";
 import { Profile, User, ProfilePhoto, OnboardingEvent } from "./models.js";
 import { isAdult } from "./validation.js";
 import { config } from "./config.js";
+import { compareProfileFaces } from "./face-comparison.js";
+import { moderateImage } from "./image-moderation.js";
 
 export const vibes = [
   "coffee_dates",
@@ -725,6 +727,34 @@ export function onboardingRouter() {
     },
   );
   router.post(
+    "/profile/photo-match",
+    rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, keyGenerator: memberRateKey, message: rateLimitMessage }),
+    upload.single("photo"),
+    async (req: AuthedRequest, res) => {
+      if (!config.PHOTO_MATCH_ENABLED) throw fail(503, "Photo matching is not available yet.");
+      if (req.get("X-Photo-Match-Consent") !== "yes") throw fail(400, "Consent is required to compare your photos.");
+      const profile = await Profile.findOne({ user: req.userId }).select("photos").lean();
+      const photoId = profile?.photos?.[0];
+      if (!photoId || !mongoose.isObjectIdOrHexString(photoId)) throw fail(400, "Add a profile photo first.");
+      const photo = await ProfilePhoto.findOne({ _id: photoId, owner: req.userId }).select("+bytes +cloudinaryPublicId");
+      if (!photo || !req.file?.buffer?.length) throw fail(400, "A profile photo and selfie are required.");
+      const reference = photo.cloudinaryPublicId ? await readCloudinaryPhoto(photo.cloudinaryPublicId) : photo.bytes;
+      if (!reference) throw fail(503, "Your profile photo is unavailable.");
+      let selfie: Buffer;
+      try { selfie = await compressPhoto(req.file.buffer); } catch { throw fail(400, "The selfie could not be read."); }
+      let similarity: number | null;
+      try { similarity = await compareProfileFaces(Buffer.from(reference), selfie, config.PHOTO_MATCH_REGION); }
+      catch { throw fail(503, "Photo matching is temporarily unavailable. Please try again later."); }
+      if (similarity === null || similarity < 99) {
+        res.json({ data: { matched: false } });
+        return;
+      }
+      const updated = await Profile.updateOne({ user: req.userId, "photos.0": photoId }, { $set: { photoMatchedId: photoId } });
+      if (!updated.matchedCount) throw fail(409, "Your main photo changed. Please try again.");
+      res.json({ data: { matched: true } });
+    },
+  );
+  router.post(
     "/profile/photos",
     rateLimit({
       windowMs: 60000,
@@ -753,6 +783,9 @@ export function onboardingRouter() {
           "This image could not be read. Choose another JPEG, PNG or WebP photo.",
         );
       }
+      if (config.IMAGE_MODERATION_ENABLED && req.get("X-Image-Moderation-Consent") !== "yes")
+        throw fail(400, "Please update Along and agree to the photo safety check before uploading.");
+      await moderateImage(input, bytes);
       const stored = await storePhoto(bytes, req.userId!);
       let photo;
       try {
@@ -830,6 +863,7 @@ export function onboardingRouter() {
       !(await ProfilePhoto.exists({ _id: id, owner: req.userId }))
     )
       throw fail(404, "Photo unavailable.");
+    if (profile.photos[0] !== id) profile.photoMatchedId = null;
     profile.photos = [id, ...profile.photos.filter((v) => v !== id)];
     await profile.save();
     res.json({ data: { photos: profile.photos } });
@@ -845,7 +879,7 @@ export function onboardingRouter() {
       await deleteCloudinaryPhoto(photo.cloudinaryPublicId);
     await Profile.updateOne(
       { user: req.userId },
-      { $pull: { photos: req.params.id } },
+      { $pull: { photos: req.params.id }, $unset: { photoMatchedId: "" } },
     );
     await ProfilePhoto.deleteOne({ _id: req.params.id, owner: req.userId });
     await persistStage(req.userId!);

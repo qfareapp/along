@@ -660,6 +660,20 @@ test("explicit ending creates no score and permits a new direct invitation", asy
   assert.equal((await get(`/sessions/${id}`)).body.data.result, null);
   await invitation();
 });
+test("rematch requires a finished game and reuses a pending invitation", async () => {
+  const id = await game();
+  assert.equal((await post(`/sessions/${id}/rematch`)).status, 409);
+  assert.equal((await post(`/sessions/${id}/leave`)).status, 200);
+  const first = await post(`/sessions/${id}/rematch`);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const second = await post(`/sessions/${id}/rematch`);
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.data.id, first.body.data.id);
+  assert.equal((await post(`/invitations/${first.body.data.id}/accept`, {}, 2)).status, 404);
+  const accepted = await post(`/invitations/${first.body.data.id}/accept`, {}, 1);
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.notEqual(accepted.body.data.sessionId, id);
+});
 test("messaging restrictions cannot be bypassed using game requests or answers", async () => {
   await User.updateOne({ _id: ids[0] }, { "restrictions.messaging": true });
   assert.equal(
@@ -724,4 +738,26 @@ test("Social settings do not gate a private matched chat game and old Social gam
       n.kind.startsWith("game_"),
     ),
   );
+});
+
+test("direct chat sockets check membership, notify updates and revoke blocked access", {timeout:30000}, async()=>{
+ const match=await Match.findOne({users:{$all:[ids[0],ids[1]]},active:true});assert(match);
+ const conversation=await Conversation.findOne({match:match._id});assert(conversation);
+ const conversationId=String(conversation._id),server=createServer(app),sockets=attachPlaySockets(server);
+ await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const address=server.address();assert(address&&typeof address!=="string");
+ const clients:Socket[]=[];
+ try {
+  for(const who of [0,1,3]){
+   const socket=connectSocket(`http://127.0.0.1:${address.port}/communities`,{auth:{token:access[who]},transports:["websocket"],forceNew:true,extraHeaders:{Origin:`http://127.0.0.1:${address.port}`}});
+   clients.push(socket);await new Promise<void>((resolve,reject)=>{socket.once("connect",resolve);socket.once("connect_error",reject);});
+  }
+  const subscribe=(socket:Socket)=>new Promise<{ok:boolean}>((resolve,reject)=>socket.timeout(5000).emit("chat:subscribe",{conversationId},(error:Error|null,reply:{ok:boolean})=>error?reject(error):resolve(reply)));
+  assert.equal((await subscribe(clients[0]!)).ok,true);assert.equal((await subscribe(clients[1]!)).ok,true);assert.equal((await subscribe(clients[2]!)).ok,false);
+  const signal=new Promise<{conversationId:string}>((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error("Missing chat update")),5000);clients[1]!.once("chat:changed",value=>{clearTimeout(timeout);resolve(value);});});
+  const sent=await request(app).post(`/api/v1/conversations/${conversationId}/messages`).auth(access[0],{type:"bearer"}).send({text:"Socket test",clientId:"direct_socket_test_123"});assert.equal(sent.status,201,JSON.stringify(sent.body));assert.equal((await signal).conversationId,conversationId);
+  await Block.create({user:ids[0],target:ids[1]});
+  const revoked=new Promise<void>((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error("Missing access revocation")),5000);clients[1]!.once("chat:access-revoked",()=>{clearTimeout(timeout);resolve();});});
+  const {chatEvents}=await import("./chat-events.js");chatEvents.emit("changed",conversationId);await revoked;
+ } finally {clients.forEach(socket=>socket.disconnect());await sockets.close();}
 });

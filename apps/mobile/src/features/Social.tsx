@@ -1,4 +1,9 @@
-import { compressPhoto } from "../services/compressPhoto";
+import { isListableEvent, isVisiblePlan } from "../services/eventVisibility";
+import { EXPERIENCES_COMING_SOON } from "../services/experiences";
+import {
+  compressPhoto,
+  MAX_MOMENT_PHOTO_BYTES,
+} from "../services/compressPhoto";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -15,7 +20,11 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
@@ -40,7 +49,9 @@ import {
 } from "../components/PhotoCropper";
 import { localDate, localTime } from "../components/dateTime";
 import { MemberPhoto, ProfileAccess } from "./LiveDiscover";
-import { api, demoMode } from "../services/api";
+import { loadMemberPhoto } from "../components/DiscoveryCard";
+import { useManualRefresh } from "../services/manualRefresh";
+import { api, ApiError, demoMode } from "../services/api";
 import { useCompletion } from "../services/onboarding";
 import {
   type Moment,
@@ -58,6 +69,7 @@ import { useAppLayout } from "../components/layout";
 import { timeAgo } from "./Likes";
 import { PeoplePlanCard } from "./PlanComponents";
 import { CommunityFab, CommunityPicker } from "./Communities";
+import type { Event as SponsoredEvent } from "./Experiences";
 
 const themes = {
   teal: ["#174F54", "#326B69"],
@@ -108,11 +120,31 @@ export default function SocialHomeScreen() {
   );
 }
 function SocialHome() {
+  const manualRefresh = useManualRefresh();
   const client = useQueryClient(),
     completion = useCompletion(),
     layout = useAppLayout();
   const now = useClock();
   const insets = useSafeAreaInsets();
+  // Events live in Plans → Experiences. Social only points there.
+  const nearbyEvents = useQuery({
+    queryKey: ["experience-events"],
+    queryFn: () => api<SponsoredEvent[]>("/experience-redemptions/events"),
+    retry: false,
+    staleTime: 60000,
+  });
+  const banner = useQuery({
+    queryKey: ["experience-banner"],
+    queryFn: () =>
+      api<{ headline: string; version: number } | null>(
+        "/experience-redemptions/banner",
+      ),
+    retry: false,
+    staleTime: 300000,
+  });
+  const openEvents =
+    nearbyEvents.data?.filter((event) => isListableEvent(event, now)).length ??
+    0;
   const [composerOpen, setComposerOpen] = useState(false);
   const [communitiesOpen, setCommunitiesOpen] = useState(false);
   const [feedScope, setFeedScope] = useState<"matches" | "discover">("matches");
@@ -136,21 +168,56 @@ function SocialHome() {
     getNextPageParam: (last) => last.next ?? undefined,
     refetchInterval: 10000,
   });
+  const feedAccessDenied =
+    feed.error instanceof ApiError && [401, 403, 404].includes(feed.error.status);
   const items =
-    (!feed.error
+    (!feedAccessDenied
       ? feed.data?.pages
           .flatMap((p) => p.items)
           .filter((item) =>
-            item.kind === "moment"
-              ? active(item.moment, now)
-              : !item.plan.expired &&
-                (+new Date(item.plan.startsAt) >= now ||
-                  (item.plan.endsAt && +new Date(item.plan.endsAt) > now) ||
-                  (item.plan.recurring && !item.plan.endsAt)),
+            item.kind === "sponsored"
+              ? false
+              : item.kind === "moment"
+                ? active(item.moment, now)
+                : isVisiblePlan(item.plan, now),
           )
       : undefined) ?? [];
   const own = tray.data?.find((m) => m.own && active(m, now));
   const others = tray.data?.filter((m) => !m.own && active(m, now)) ?? [];
+  // Prepare a small number of visible/upcoming photos in the same private,
+  // session-scoped query cache used by MemberPhoto. Keep requests sequential
+  // so a busy tray does not compete with the image currently on screen.
+  const upcomingMomentPhotos = JSON.stringify(
+    Array.from(
+      new Set([
+        ...items.flatMap((item) =>
+          item.kind === "moment" && item.moment.mediaPath
+            ? [item.moment.mediaPath]
+            : [],
+        ),
+        ...others.flatMap((moment) =>
+          moment.mediaPath ? [moment.mediaPath] : [],
+        ),
+      ]),
+    ).slice(0, 2),
+  );
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      for (const path of JSON.parse(upcomingMomentPhotos) as string[]) {
+        if (cancelled) break;
+        await client.prefetchQuery({
+          queryKey: ["member-photo", path, 0],
+          queryFn: ({ signal }) => loadMemberPhoto("", signal, path),
+          staleTime: 300000,
+          gcTime: 300000,
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, upcomingMomentPhotos]);
   const fresh = others.filter((m) => !m.viewed).length;
   const unread = notifications.data?.filter((n) => !n.readAt).length ?? 0;
   const pendingInvites =
@@ -165,9 +232,8 @@ function SocialHome() {
     setComposerOpen(false);
     router.push(path);
   }
-  const refresh = () => {
-    void client.invalidateQueries({ queryKey: ["social"] });
-  };
+  const refresh = () =>
+    manualRefresh.run(() => client.invalidateQueries({ queryKey: ["social"] }));
   return (
     <Screen scroll={false}>
       <FlatList
@@ -175,11 +241,10 @@ function SocialHome() {
         keyExtractor={(item) => `${item.kind}-${item.id}`}
         style={{ width: "100%", maxWidth: 720, alignSelf: "center" }}
         contentContainerStyle={{
-          padding: pad,
           paddingTop: 4,
           paddingBottom: 112,
         }}
-        refreshing={feed.isRefetching}
+        refreshing={manualRefresh.refreshing}
         onRefresh={refresh}
         onEndReached={() => {
           if (feed.hasNextPage && !feed.isFetchingNextPage)
@@ -187,7 +252,48 @@ function SocialHome() {
         }}
         onEndReachedThreshold={0.5}
         ListHeaderComponent={
-          <>
+          <View style={{ paddingHorizontal: pad }}>
+            <View style={s.titleRow}>
+              <View style={{ flex: 1 }}>
+                <Text accessibilityRole="header" style={s.pageTitle}>
+                  Social
+                </Text>
+                <Text style={s.pageSub}>A little more of their world</Text>
+              </View>
+              <View style={[s.row, { gap: 6 }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Share a Moment"
+                  onPress={() => setComposerOpen(true)}
+                  style={({ pressed }) => pressed && { opacity: 0.85 }}
+                >
+                  <LinearGradient
+                    colors={["#F47768", "#E0765F"]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={s.momentPill}
+                  >
+                    <Ionicons name="add" size={20} color="#FFFFFF" />
+                    <Text style={s.momentPillText}>Moment</Text>
+                  </LinearGradient>
+                </Pressable>
+                <View>
+                  <IconButton
+                    icon="notifications-outline"
+                    label={`Social notifications${unread ? `, ${unread} unread` : ""}`}
+                    onPress={() => router.push("/social-updates")}
+                    style={s.roundIcon}
+                  />
+                  {!!unread && (
+                    <View style={s.badge}>
+                      <Text style={s.badgeText}>
+                        {unread > 9 ? "9+" : unread}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+            </View>
             <View style={s.scopeHeader}>
               <View
                 style={s.scopeTrack}
@@ -239,31 +345,7 @@ function SocialHome() {
                   );
                 })}
               </View>
-              <View style={[s.row, { gap: 6 }]}>
-                <IconButton
-                  icon="add-circle-outline"
-                  label="Add status"
-                  onPress={() => setComposerOpen(true)}
-                />
-                <View>
-                  <IconButton
-                    icon="notifications-outline"
-                    label={`Social notifications${unread ? `, ${unread} unread` : ""}`}
-                    onPress={() => router.push("/social-updates")}
-                  />
-                  {!!unread && (
-                    <View style={s.badge}>
-                      <Text style={s.badgeText}>
-                        {unread > 9 ? "9+" : unread}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-              </View>
             </View>
-            <Text style={[text.muted, { fontSize: 12, marginBottom: 4 }]}>
-              A little more of their world.
-            </Text>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -307,22 +389,76 @@ function SocialHome() {
               <Pressable
                 accessibilityRole="button"
                 onPress={() => router.push("/social-invitations")}
+                style={({ pressed }) => [pressed && { opacity: 0.85 }]}
+              >
+                <LinearGradient
+                  colors={["#F47768", "#E0765F"]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={s.inviteBanner}
+                >
+                  <Ionicons name="mail-unread" size={18} color="#FFFFFF" />
+                  <Text style={s.inviteText}>
+                    {pendingInvites} plan{" "}
+                    {pendingInvites === 1 ? "invitation" : "invitations"}{" "}
+                    waiting for you
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color="#FFFFFF" />
+                </LinearGradient>
+              </Pressable>
+            )}
+            {(EXPERIENCES_COMING_SOON
+              ? !nearbyEvents.isError
+              : openEvents > 0) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  EXPERIENCES_COMING_SOON
+                    ? "New experiences coming soon. Open Experiences"
+                    : `${openEvents} events to join. Open Experiences`
+                }
+                onPress={() => router.push("/experiences")}
                 style={({ pressed }) => [
-                  s.inviteBanner,
-                  pressed && { opacity: 0.8 },
+                  s.eventBanner,
+                  { marginHorizontal: -pad },
+                  pressed && { opacity: 0.9 },
                 ]}
               >
-                <Ionicons name="mail-unread" size={18} color={c.coralBright} />
-                <Text style={s.inviteText}>
-                  {pendingInvites} plan{" "}
-                  {pendingInvites === 1 ? "invitation" : "invitations"} waiting
-                  for you
-                </Text>
-                <Ionicons
-                  name="chevron-forward"
-                  size={16}
-                  color={c.coralBright}
+                {banner.data ? (
+                  <MemberPhoto
+                    path={`/experience-redemptions/banner/image?v=${banner.data.version}`}
+                    resizeMode="cover"
+                    style={StyleSheet.absoluteFill}
+                  />
+                ) : (
+                  <LinearGradient
+                    colors={["#174F54", "#326B69", "#E0765F"]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={StyleSheet.absoluteFill}
+                  />
+                )}
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={["rgba(0,0,0,0.62)", "rgba(0,0,0,0.12)"]}
+                  start={{ x: 0, y: 0.5 }}
+                  end={{ x: 1, y: 0.5 }}
+                  style={StyleSheet.absoluteFill}
                 />
+                <View style={s.eventBannerBody}>
+                  <Text numberOfLines={1} style={s.eventBannerTitle}>
+                    {banner.data?.headline || "Shared experiences"}
+                  </Text>
+                  <Text numberOfLines={1} style={s.eventBannerSub}>
+                    {EXPERIENCES_COMING_SOON
+                      ? "New experiences coming soon"
+                      : `${openEvents} ${openEvents === 1 ? "event" : "events"} to join near you`}
+                  </Text>
+                </View>
+                <View style={s.eventBannerCta}>
+                  <Text style={s.eventBannerCtaText}>See all</Text>
+                  <Ionicons name="arrow-forward" size={14} color={c.charcoal} />
+                </View>
               </Pressable>
             )}
             <View style={[s.trayHeader, { marginTop: 24, marginBottom: 12 }]}>
@@ -338,30 +474,37 @@ function SocialHome() {
             </View>
             {feed.error && (
               <Notice>
-                {feed.error.message}
+                {feed.data && !feedAccessDenied
+                  ? "Could not refresh updates. Showing your last loaded feed."
+                  : feed.error.message}
                 <Button onPress={() => void feed.refetch()}>Try Again</Button>
               </Notice>
             )}
-          </>
+          </View>
         }
         renderItem={({ item }) =>
           item.kind === "moment" ? (
             <MomentFeedCard moment={item.moment} now={now} />
-          ) : (
-            <View>
-              <View style={[s.row, { gap: 6, marginBottom: 8 }]}>
+          ) : item.kind === "plan" ? (
+            <View style={{ marginBottom: 6 }}>
+              <View
+                style={[
+                  s.row,
+                  { gap: 6, marginBottom: 8, paddingHorizontal: 14 },
+                ]}
+              >
                 <Ionicons name="calendar-outline" size={14} color={c.teal} />
                 <Text style={[text.label, { color: c.teal, fontSize: 12 }]}>
                   Plan
                 </Text>
               </View>
-              <PeoplePlanCard plan={item.plan} />
+              <PeoplePlanCard plan={item.plan} bleed />
             </View>
-          )
+          ) : null
         }
         ListEmptyComponent={
           feed.isPending ? (
-            <View style={{ gap: 18 }}>
+            <View style={{ gap: 18, paddingHorizontal: pad }}>
               {[0, 1].map((key) => (
                 <View key={key} style={[card, { padding: 14, gap: 14 }]}>
                   <View style={s.row}>
@@ -816,9 +959,28 @@ export function MomentAvatar({
 const MIN_PHOTO_ASPECT = 9 / 16,
   MAX_PHOTO_ASPECT = 16 / 9;
 /** Shows a Moment photo at its own proportions instead of a fixed-height box. */
-function MomentPhoto({ path, large }: { path: string; large: boolean }) {
+function MomentPhoto({
+  path,
+  large,
+  bleed,
+}: {
+  path: string;
+  large: boolean;
+  bleed?: boolean;
+}) {
   const [aspect, setAspect] = useState(4 / 5);
   const { height } = useWindowDimensions();
+  if (bleed)
+    return (
+      <MemberPhoto
+        path={path}
+        resizeMode="cover"
+        onAspectRatio={(ratio) =>
+          setAspect(Math.min(MAX_PHOTO_ASPECT, Math.max(4 / 5, ratio)))
+        }
+        style={{ width: "100%", aspectRatio: aspect, borderRadius: 0 }}
+      />
+    );
   return (
     <View style={{ width: "100%", alignItems: "center" }}>
       <MemberPhoto
@@ -840,21 +1002,139 @@ function MomentPhoto({ path, large }: { path: string; large: boolean }) {
     </View>
   );
 }
+/** Swipeable set of photos with a page counter and dots, like Instagram. */
+type ScrollViewInstance = React.ComponentRef<typeof ScrollView>;
+function MomentCarousel({
+  paths,
+  bleed,
+  onOpen,
+}: {
+  paths: string[];
+  bleed?: boolean;
+  onOpen?: () => void;
+}) {
+  const scroller = useRef<ScrollViewInstance>(null);
+  const [width, setWidth] = useState(0),
+    [index, setIndex] = useState(0),
+    [aspect, setAspect] = useState(4 / 5);
+  return (
+    <View
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      style={{
+        width: "100%",
+        borderRadius: bleed ? 0 : 20,
+        overflow: "hidden",
+        backgroundColor: c.soft,
+      }}
+    >
+      {width > 0 && (
+        <ScrollView
+          ref={scroller}
+          horizontal
+          pagingEnabled
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            const next = Math.round(e.nativeEvent.contentOffset.x / width);
+            if (next !== index) setIndex(next);
+          }}
+          accessibilityLabel={`Photo ${index + 1} of ${paths.length}`}
+        >
+          {paths.map((path, i) => (
+            <Pressable
+              key={path}
+              accessibilityRole="button"
+              accessibilityLabel={`Photo ${i + 1} of ${paths.length}. Open Moment`}
+              onPress={onOpen}
+              disabled={!onOpen}
+            >
+              <MemberPhoto
+                path={path}
+                resizeMode="cover"
+                onAspectRatio={
+                  i === 0
+                    ? (ratio) =>
+                        setAspect(
+                          Math.min(MAX_PHOTO_ASPECT, Math.max(4 / 5, ratio)),
+                        )
+                    : undefined
+                }
+                style={{ width, aspectRatio: aspect, borderRadius: 0 }}
+              />
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+      {width > 0 &&
+        ([-1, 1] as const).map((dir) => {
+          const target = index + dir;
+          if (target < 0 || target >= paths.length) return null;
+          return (
+            <Pressable
+              key={dir}
+              accessibilityRole="button"
+              accessibilityLabel={dir < 0 ? "Previous photo" : "Next photo"}
+              hitSlop={8}
+              onPress={() => {
+                scroller.current?.scrollTo({
+                  x: target * width,
+                  animated: true,
+                });
+                setIndex(target);
+              }}
+              style={[s.carouselArrow, dir < 0 ? { left: 8 } : { right: 8 }]}
+            >
+              <Ionicons
+                name={dir < 0 ? "chevron-back" : "chevron-forward"}
+                size={18}
+                color="#FFFFFF"
+              />
+            </Pressable>
+          );
+        })}
+      <View style={s.carouselCount}>
+        <Text style={s.carouselCountText}>
+          {index + 1}/{paths.length}
+        </Text>
+      </View>
+      <View style={s.carouselDots} pointerEvents="none">
+        {paths.map((path, i) => (
+          <View
+            key={path}
+            style={[s.carouselDot, i === index && s.carouselDotOn]}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
 function MomentContent({
   moment,
   large = false,
+  bleed = false,
+  onOpen,
 }: {
   moment: Moment;
   large?: boolean;
+  bleed?: boolean;
+  onOpen?: () => void;
 }) {
-  return moment.type === "photo" && moment.mediaPath ? (
-    <MomentPhoto path={moment.mediaPath} large={large} />
+  const paths = moment.mediaPaths?.length
+    ? moment.mediaPaths
+    : moment.mediaPath
+      ? [moment.mediaPath]
+      : [];
+  return moment.type === "photo" && paths.length > 1 ? (
+    <MomentCarousel paths={paths} bleed={bleed} onOpen={onOpen} />
+  ) : moment.type === "photo" && moment.mediaPath ? (
+    <MomentPhoto path={moment.mediaPath} large={large} bleed={bleed} />
   ) : (
     <LinearGradient
       colors={themes[moment.theme] ?? themes.teal}
       style={{
         minHeight: large ? 360 : 260,
-        borderRadius: 20,
+        borderRadius: bleed ? 0 : 20,
         padding: 28,
         alignItems: "center",
         justifyContent: "center",
@@ -896,8 +1176,53 @@ function MomentContent({
     </LinearGradient>
   );
 }
+const captionStyle = { fontSize: 15, lineHeight: 22 } as const;
+/** Caption clamped to two lines, with a "more" link that reveals the rest. */
+function MomentCaption({ name, caption }: { name: string; caption: string }) {
+  const [expanded, setExpanded] = useState(false),
+    [long, setLong] = useState(false);
+  const body = (
+    <>
+      {!!name && <Text style={{ fontWeight: "700" }}>{name} </Text>}
+      {caption}
+    </>
+  );
+  return (
+    <View style={{ paddingHorizontal: 14 }}>
+      {/* Invisible copy measures whether the full text needs more than 2 lines. */}
+      <Text
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        onTextLayout={(e) => setLong(e.nativeEvent.lines.length > 2)}
+        style={[
+          text.body,
+          captionStyle,
+          { position: "absolute", left: 0, right: 0, opacity: 0 },
+        ]}
+      >
+        {body}
+      </Text>
+      <Text
+        numberOfLines={expanded ? undefined : 2}
+        style={[text.body, captionStyle]}
+      >
+        {body}
+      </Text>
+      {long && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? "Show less" : "See more"}
+          hitSlop={8}
+          onPress={() => setExpanded(!expanded)}
+        >
+          <Text style={s.seeMore}>{expanded ? "Show less" : "See more"}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
 function MomentFeedCard({ moment, now }: { moment: Moment; now: number }) {
-  const [menu, setMenu] = useState(false);
+  const [report, setReport] = useState(false);
   const hoursLeft = Math.max(
     1,
     Math.ceil((+new Date(moment.expiresAt) - now) / 3600000),
@@ -906,80 +1231,115 @@ function MomentFeedCard({ moment, now }: { moment: Moment; now: number }) {
     router.push(`/moment?id=${moment.id}&author=${moment.author.id}`);
   return (
     <View
-      style={[
-        card,
-        { padding: 14, marginBottom: 18, gap: 13, borderRadius: 24 },
-      ]}
+      style={{
+        paddingVertical: 12,
+        marginBottom: 6,
+        gap: 12,
+        backgroundColor: c.white,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderColor: c.line,
+      }}
     >
-      <View style={s.row}>
-        <View
+      <View>
+        {moment.type === "photo" && (moment.mediaPaths?.length ?? 0) > 1 ? (
+          // The photos open the Moment themselves, so swipes reach the carousel.
+          <MomentContent moment={moment} bleed onOpen={open} />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${moment.author.name}'s Moment`}
+            onPress={open}
+            style={({ pressed }) => ({ opacity: pressed ? 0.95 : 1 })}
+          >
+            <MomentContent moment={moment} bleed />
+          </Pressable>
+        )}
+        <LinearGradient
+          pointerEvents="none"
+          colors={["rgba(0,0,0,0.5)", "rgba(0,0,0,0)"]}
           style={{
-            padding: 2,
-            borderRadius: 24,
-            borderWidth: 1.5,
-            borderColor: moment.viewed || moment.own ? c.line : c.coralBright,
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 84,
           }}
-        >
-          <MemberPhoto
-            id={moment.author.photoId ?? undefined}
-            style={{ width: 38, height: 38, borderRadius: 19 }}
-          />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[text.label, { fontSize: 15 }]}>
-            {moment.own ? "You" : moment.author.name}
-          </Text>
-          <Text style={[text.muted, { fontSize: 12, lineHeight: 17 }]}>
-            {timeAgo(moment.publishedAt)}
-          </Text>
-        </View>
-        <View style={s.timePill}>
-          <Ionicons name="hourglass-outline" size={12} color={c.teal} />
-          <Text style={s.timePillText}>{hoursLeft}h left</Text>
-        </View>
-        <IconButton
-          icon="ellipsis-horizontal"
-          label={`Options for ${moment.author.name}'s Moment`}
-          onPress={() => setMenu(!menu)}
-          color={c.muted}
-          style={{ width: 36, height: 36 }}
         />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${moment.author.name}'s Moment`}
+          onPress={open}
+          style={s.overlayAuthor}
+        >
+          <View
+            style={{
+              padding: 2,
+              borderRadius: 22,
+              borderWidth: 2,
+              borderColor:
+                moment.viewed || moment.own ? "#FFFFFFAA" : c.coralBright,
+            }}
+          >
+            <MemberPhoto
+              id={moment.author.photoId ?? undefined}
+              style={{ width: 34, height: 34, borderRadius: 17 }}
+            />
+          </View>
+          <View style={{ flexShrink: 1 }}>
+            <Text numberOfLines={1} style={s.overlayName}>
+              {moment.own ? "You" : moment.author.name}
+            </Text>
+            <Text numberOfLines={1} style={s.overlaySub}>
+              {timeAgo(moment.publishedAt)} · {hoursLeft}h left
+            </Text>
+          </View>
+        </Pressable>
+        <OwnMomentDropdown moment={moment} onReport={() => setReport(true)} />
       </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Open ${moment.author.name}'s Moment`}
-        onPress={open}
-        style={({ pressed }) => ({ opacity: pressed ? 0.9 : 1 })}
-      >
-        <MomentContent moment={moment} />
-      </Pressable>
-      {!!moment.caption && (
-        <Text style={[text.body, { fontSize: 15, lineHeight: 22 }]}>
-          {!moment.own && (
-            <Text style={{ fontWeight: "700" }}>{moment.author.name} </Text>
-          )}
-          {moment.caption}
-        </Text>
+      {!moment.own && (
+        <View style={{ paddingHorizontal: 14 }}>
+          <MomentActions moment={moment} compact />
+        </View>
       )}
-      {!moment.own && <MomentActions moment={moment} />}
+      {!!moment.caption && (
+        <MomentCaption
+          name={moment.own ? "" : moment.author.name}
+          caption={moment.caption}
+        />
+      )}
       {moment.own && (
         <Pressable
           accessibilityRole="button"
           onPress={open}
-          style={({ pressed }) => [s.ownRow, pressed && { opacity: 0.7 }]}
+          style={({ pressed }) => [
+            s.ownRow,
+            { marginHorizontal: 14 },
+            pressed && { opacity: 0.7 },
+          ]}
         >
           <Ionicons name="eye-outline" size={17} color={c.teal} />
           <Text style={[text.label, { color: c.teal, flex: 1 }]}>
-            View your Moment
+            See who viewed & reacted
           </Text>
           <Ionicons name="chevron-forward" size={17} color={c.teal} />
         </Pressable>
       )}
-      {menu && <MomentMenu moment={moment} />}
+      {report && !moment.own && (
+        <View style={{ paddingHorizontal: 14 }}>
+          <MomentMenu moment={moment} reportOnly />
+        </View>
+      )}
     </View>
   );
 }
-function MomentActions({ moment }: { moment: Moment }) {
+function MomentActions({
+  moment,
+  compact = false,
+}: {
+  moment: Moment;
+  compact?: boolean;
+}) {
   const client = useQueryClient();
   const [override, setOverride] = useState<{
       source: string | null;
@@ -1009,6 +1369,80 @@ function MomentActions({ moment }: { moment: Moment }) {
     } finally {
       setBusy(false);
     }
+  }
+  if (compact) {
+    const liked = reaction === emoji[0];
+    const icons = [
+      moment.canReply !== false && {
+        label: "Reply",
+        icon: "chatbubble-outline" as const,
+        path: `/moment?id=${moment.id}&reply=true`,
+      },
+      {
+        label: "Share",
+        icon: "paper-plane-outline" as const,
+        path: `/moment-share?id=${moment.id}`,
+      },
+    ].filter(Boolean) as {
+      label: string;
+      icon: "chatbubble-outline" | "paper-plane-outline";
+      path: string;
+    }[];
+    return (
+      <View>
+        <View style={[s.row, { gap: 18 }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              liked ? "Remove reaction" : "React with a heart"
+            }
+            accessibilityState={{ selected: liked, disabled: busy }}
+            disabled={busy}
+            hitSlop={8}
+            onPress={() => void react(reaction && !liked ? reaction : emoji[0])}
+          >
+            {reaction && !liked ? (
+              <Text style={{ fontSize: 24 }}>{reaction}</Text>
+            ) : (
+              <Ionicons
+                name={liked ? "heart" : "heart-outline"}
+                size={27}
+                color={liked ? "#E5383B" : c.charcoal}
+              />
+            )}
+          </Pressable>
+          {icons.map((action) => (
+            <Pressable
+              key={action.label}
+              accessibilityRole="button"
+              accessibilityLabel={action.label}
+              hitSlop={8}
+              onPress={() => router.push(action.path)}
+            >
+              <Ionicons name={action.icon} size={25} color={c.charcoal} />
+            </Pressable>
+          ))}
+          <View style={{ flex: 1 }} />
+          {moment.canReply !== false && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Make a plan"
+              hitSlop={8}
+              onPress={() => router.push(`/social-plan?moment=${moment.id}`)}
+              style={s.planChip}
+            >
+              <Ionicons
+                name="calendar-outline"
+                size={15}
+                color={c.coralBright}
+              />
+              <Text style={s.planChipText}>Make a plan</Text>
+            </Pressable>
+          )}
+        </View>
+        {!!error && <Text style={[s.error, { marginTop: 6 }]}>{error}</Text>}
+      </View>
+    );
   }
   return (
     <View style={{ gap: 12 }}>
@@ -1109,13 +1543,15 @@ function MomentActions({ moment }: { moment: Moment }) {
 function MomentMenu({
   moment,
   archived = false,
+  reportOnly = false,
 }: {
   moment: Moment;
   archived?: boolean;
+  reportOnly?: boolean;
 }) {
   const client = useQueryClient();
   const [reason, setReason] = useState(""),
-    [report, setReport] = useState(false),
+    [report, setReport] = useState(reportOnly),
     [error, setError] = useState(""),
     [done, setDone] = useState("");
   const settings = useSocialQuery<SocialSettings>("settings");
@@ -1177,9 +1613,11 @@ function MomentMenu({
         </>
       ) : (
         <>
-          <Button variant="outline" onPress={() => setReport(!report)}>
-            Report Moment
-          </Button>
+          {!reportOnly && (
+            <Button variant="outline" onPress={() => setReport(!report)}>
+              Report Moment
+            </Button>
+          )}
           {report && (
             <>
               <Field
@@ -1203,31 +1641,33 @@ function MomentMenu({
               </Button>
             </>
           )}
-          <Button
-            variant="outline"
-            disabled={!settings.data || moment.canReply === false}
-            onPress={() =>
-              void act(
-                () =>
-                  socialWrite(
-                    "settings",
-                    {
-                      ...settings.data!,
-                      muted: [
-                        ...new Set([
-                          ...(settings.data?.muted ?? []),
-                          moment.author.id,
-                        ]),
-                      ],
-                    },
-                    "PATCH",
-                  ),
-                "Moments muted. Manage this in Social privacy settings.",
-              )
-            }
-          >
-            Mute {moment.author.name}
-          </Button>
+          {!reportOnly && (
+            <Button
+              variant="outline"
+              disabled={!settings.data || moment.canReply === false}
+              onPress={() =>
+                void act(
+                  () =>
+                    socialWrite(
+                      "settings",
+                      {
+                        ...settings.data!,
+                        muted: [
+                          ...new Set([
+                            ...(settings.data?.muted ?? []),
+                            moment.author.id,
+                          ]),
+                        ],
+                      },
+                      "PATCH",
+                    ),
+                  "Moments muted. Manage this in Social privacy settings.",
+                )
+              }
+            >
+              Mute {moment.author.name}
+            </Button>
+          )}
         </>
       )}
       {!!done && <Text style={text.muted}>{done}</Text>}
@@ -1259,10 +1699,13 @@ function MomentComposer() {
     [content, setContent] = useState(params.text ?? ""),
     [caption, setCaption] = useState(""),
     [theme, setTheme] = useState<Moment["theme"]>("teal"),
-    // `original` is the uncropped source of `photo`, the version that gets
-    // uploaded; `cropSource` is the file open in the cropper.
-    [original, setOriginal] = useState<string | null>(null),
-    [photo, setPhoto] = useState<CroppedPhoto | null>(null),
+    // Up to six photos. `original` is the uncropped source of `photo`, the
+    // version that gets uploaded; `cropSource` is the file open in the
+    // cropper and `cropIndex` the slot it will fill.
+    [photos, setPhotos] = useState<
+      { original: string; photo: CroppedPhoto; ratio: CropRatio }[]
+    >([]),
+    [cropIndex, setCropIndex] = useState(0),
     [cropRatio, setCropRatio] = useState<CropRatio>("portrait"),
     [cropSource, setCropSource] = useState<string | null>(null),
     [selectedAudience, setAudience] = useState<
@@ -1275,7 +1718,7 @@ function MomentComposer() {
   const audienceValue =
       selectedAudience ?? settings.data?.audience ?? "matches",
     circle = allowed ?? settings.data?.closeCircle ?? [];
-  async function pickPhoto() {
+  async function pickPhoto(slot: number) {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
@@ -1288,6 +1731,7 @@ function MomentComposer() {
             "Choose a source photo up to 30 MB. It will be compressed automatically.",
           );
         setError("");
+        setCropIndex(slot);
         setCropSource(p.uri);
       }
     } catch (e) {
@@ -1312,22 +1756,31 @@ function MomentComposer() {
     };
     try {
       let result: Moment;
-      if (type === "photo" && photo) {
-        const compressed = await compressPhoto(photo.uri);
+      if (type === "photo" && photos.length) {
+        const { confirmImageModeration } =
+          await import("../services/imageModerationConsent");
+        if (!(await confirmImageModeration())) return;
         const form = new FormData();
         form.append("payload", JSON.stringify(payload));
-        if (Platform.OS === "web") {
-          const bytes = await (await fetch(compressed.uri)).blob();
-          form.append("photo", bytes, "moment.jpg");
-        } else
-          form.append("photo", {
-            uri: compressed.uri,
-            name: "moment.jpg",
-            type: "image/jpeg",
-          } as unknown as Blob);
+        for (const [i, item] of photos.entries()) {
+          const compressed = await compressPhoto(
+            item.photo.uri,
+            MAX_MOMENT_PHOTO_BYTES,
+          );
+          if (Platform.OS === "web") {
+            const bytes = await (await fetch(compressed.uri)).blob();
+            form.append("photo", bytes, `moment-${i + 1}.jpg`);
+          } else
+            form.append("photo", {
+              uri: compressed.uri,
+              name: `moment-${i + 1}.jpg`,
+              type: "image/jpeg",
+            } as unknown as Blob);
+        }
         result = await api<Moment>("/social/moments", {
           method: "POST",
           body: form,
+          headers: { "X-Image-Moderation-Consent": "yes" },
         });
       } else result = await socialWrite<Moment>("moments", payload);
       await client.invalidateQueries({ queryKey: ["social"] });
@@ -1368,50 +1821,58 @@ function MomentComposer() {
       </View>
       {type === "photo" ? (
         <View style={{ gap: 12 }}>
-          {photo && (
-            <View style={{ alignItems: "center" }}>
-              <Image
-                source={{ uri: photo.uri }}
-                accessibilityLabel="Cropped photo preview"
-                style={{
-                  width: "100%",
-                  maxWidth: 420 * (photo.width / photo.height),
-                  aspectRatio: photo.width / photo.height,
-                  borderRadius: 22,
-                  backgroundColor: c.soft,
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 10 }}
+          >
+            {photos.map((item, i) => (
+              <Pressable
+                key={`${item.photo.uri}-${i}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Photo ${i + 1} of ${photos.length}. Tap to crop`}
+                onPress={() => {
+                  setCropIndex(i);
+                  setCropRatio(item.ratio);
+                  setCropSource(item.original);
                 }}
-              />
-            </View>
-          )}
-          {photo ? (
-            <View style={[s.row, { gap: 10 }]}>
-              <View style={{ flex: 1 }}>
-                <Button
-                  variant="outline"
-                  icon="crop-outline"
-                  onPress={() => setCropSource(original)}
+                style={s.thumb}
+              >
+                <Image
+                  source={{ uri: item.photo.uri }}
+                  style={{ width: "100%", height: "100%" }}
+                  resizeMode="cover"
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove photo ${i + 1}`}
+                  hitSlop={6}
+                  onPress={() =>
+                    setPhotos((list) => list.filter((_, n) => n !== i))
+                  }
+                  style={s.thumbRemove}
                 >
-                  Crop
-                </Button>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Button
-                  variant="outline"
-                  icon="images-outline"
-                  onPress={() => void pickPhoto()}
-                >
-                  Change
-                </Button>
-              </View>
-            </View>
-          ) : (
-            <Button variant="outline" onPress={() => void pickPhoto()}>
-              Choose Photo
-            </Button>
-          )}
+                  <Ionicons name="close" size={15} color="#FFFFFF" />
+                </Pressable>
+              </Pressable>
+            ))}
+            {photos.length < 6 && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add a photo"
+                onPress={() => void pickPhoto(photos.length)}
+                style={s.thumbAdd}
+              >
+                <Ionicons name="add" size={26} color={c.coralBright} />
+                <Text style={[text.muted, { fontSize: 12 }]}>
+                  {photos.length ? "Add" : "Choose photo"}
+                </Text>
+              </Pressable>
+            )}
+          </ScrollView>
           <Text style={text.muted}>
-            Crop to 1:1, 4:5, 16:9 or keep the original. Photos are
-            automatically compressed under 100 KB.
+            {photos.length}/6 photos. Followers swipe through them in order. Tap
+            a photo to crop it. Each is automatically compressed under 200 KB.
           </Text>
           {!!cropSource && (
             <PhotoCropper
@@ -1420,8 +1881,12 @@ function MomentComposer() {
               initialRatio={cropRatio}
               onCancel={() => setCropSource(null)}
               onDone={(cropped, ratio) => {
-                setOriginal(cropSource);
-                setPhoto(cropped);
+                const item = { original: cropSource, photo: cropped, ratio };
+                setPhotos((list) =>
+                  cropIndex < list.length
+                    ? list.map((old, n) => (n === cropIndex ? item : old))
+                    : [...list, item],
+                );
                 setCropRatio(ratio);
                 setCropSource(null);
               }}
@@ -1497,25 +1962,32 @@ function MomentComposer() {
         Who can see this?
       </Text>
       <View style={{ gap: 10 }}>
-        {(["matches", "discover", "close_circle", "only_me"] as const).map(
-          (a) => (
-            <Chip
-              key={a}
-              selected={audienceValue === a}
-              onPress={() => setAudience(a)}
-            >
+        {(
+          ["all", "matches", "discover", "close_circle", "only_me"] as const
+        ).map((a) => (
+          <Chip
+            key={a}
+            selected={audienceValue === a}
+            onPress={() => setAudience(a)}
+          >
+            {
               {
-                {
-                  matches: "All My Matches",
-                  discover: "Discover matches",
-                  close_circle: "Close Circle",
-                  only_me: "Only Me",
-                }[a]
-              }
-            </Chip>
-          ),
-        )}
+                all: "Everyone (matches + Discover)",
+                matches: "All My Matches",
+                discover: "Discover matches",
+                close_circle: "Close Circle",
+                only_me: "Only Me",
+              }[a]
+            }
+          </Chip>
+        ))}
       </View>
+      {audienceValue === "all" && (
+        <Notice>
+          Your matches and people who fit your Discover preferences can view
+          this Moment. Private replies and invitations still require a match.
+        </Notice>
+      )}
       {audienceValue === "discover" && (
         <Notice>
           People who match your Discover preferences can view this Moment
@@ -1549,7 +2021,7 @@ function MomentComposer() {
         disabled={
           settings.isPending ||
           !settings.data?.enabled ||
-          (type === "photo" ? !photo : !content.trim()) ||
+          (type === "photo" ? !photos.length : !content.trim()) ||
           (audienceValue === "close_circle" && !circle.length)
         }
         onPress={() => void publish()}
@@ -1565,6 +2037,326 @@ function MomentComposer() {
         </Button>
       )}
     </Screen>
+  );
+}
+type InsightPerson = {
+  id: string;
+  name: string;
+  photoId?: string | null;
+};
+function Avatar({ person, size }: { person: InsightPerson; size: number }) {
+  return (
+    <MemberPhoto
+      id={person.photoId ?? undefined}
+      resizeMode="cover"
+      style={{ width: size, height: size, borderRadius: size / 2 }}
+    />
+  );
+}
+function InsightSection({
+  icon,
+  title,
+  count,
+  empty,
+  children,
+}: {
+  icon: React.ComponentProps<typeof Ionicons>["name"];
+  title: string;
+  count: number;
+  empty: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <View style={s.insightCard}>
+      <View style={[s.row, { gap: 8 }]}>
+        <Ionicons name={icon} size={17} color={c.teal} />
+        <Text style={[text.label, { flex: 1 }]}>{title}</Text>
+        {count > 0 && (
+          <View style={s.insightCount}>
+            <Text style={s.insightCountText}>{count}</Text>
+          </View>
+        )}
+      </View>
+      {count ? children : <Text style={text.muted}>{empty}</Text>}
+    </View>
+  );
+}
+/** Who saw, reacted to and proposed a plan from one of your own Moments. */
+function MomentInsights({ momentId }: { momentId: string }) {
+  const views = useSocialQuery<(InsightPerson & { viewedAt: string })[]>(
+      `moments/${momentId}/views`,
+    ),
+    reactions = useSocialQuery<(InsightPerson & { emoji: string })[]>(
+      `moments/${momentId}/reactions`,
+    ),
+    requests = useSocialQuery<
+      (InsightPerson & {
+        memberId: string;
+        title: string;
+        startsAt: string;
+        status: string;
+      })[]
+    >(`moments/${momentId}/plan-requests`);
+  const seen = views.data ?? [],
+    reacted = reactions.data ?? [],
+    asked = requests.data ?? [];
+  const open = (id: string) => router.push(`/person?id=${id}`);
+  const stats = [
+    { label: "Views", value: seen.length, icon: "eye-outline" },
+    { label: "Reactions", value: reacted.length, icon: "heart-outline" },
+    { label: "Plan requests", value: asked.length, icon: "calendar-outline" },
+  ] as const;
+  return (
+    <View style={{ gap: 12 }}>
+      <View style={[s.row, { gap: 10 }]}>
+        {stats.map((stat) => (
+          <View key={stat.label} style={s.statTile}>
+            <Ionicons name={stat.icon} size={16} color={c.coralBright} />
+            <Text style={s.statValue}>{stat.value}</Text>
+            <Text style={s.statLabel} numberOfLines={1}>
+              {stat.label}
+            </Text>
+          </View>
+        ))}
+      </View>
+      <InsightSection
+        icon="eye-outline"
+        title="Seen by"
+        count={seen.length}
+        empty="No one has viewed this yet."
+      >
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 14, paddingVertical: 4 }}
+        >
+          {seen.map((person) => (
+            <Pressable
+              key={person.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${person.name}'s profile`}
+              onPress={() => open(person.id)}
+              style={({ pressed }) => [
+                { width: 62, alignItems: "center", gap: 6 },
+                pressed && { opacity: 0.7 },
+              ]}
+            >
+              <Avatar person={person} size={52} />
+              <Text style={s.faceName} numberOfLines={1}>
+                {person.name}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </InsightSection>
+      <InsightSection
+        icon="heart-outline"
+        title="Reactions"
+        count={reacted.length}
+        empty="No reactions yet."
+      >
+        {reacted.map((person) => (
+          <Pressable
+            key={person.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${person.name} reacted ${person.emoji}. Open profile`}
+            onPress={() => open(person.id)}
+            style={({ pressed }) => [s.insightRow, pressed && { opacity: 0.7 }]}
+          >
+            <View>
+              <Avatar person={person} size={42} />
+              <View style={s.emojiBadge}>
+                <Text style={{ fontSize: 13 }}>{person.emoji}</Text>
+              </View>
+            </View>
+            <Text style={[text.label, { flex: 1 }]} numberOfLines={1}>
+              {person.name}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={c.muted} />
+          </Pressable>
+        ))}
+      </InsightSection>
+      <InsightSection
+        icon="calendar-outline"
+        title="Plan requests"
+        count={asked.length}
+        empty="No one has proposed a plan from this Moment."
+      >
+        {asked.map((request) => (
+          <Pressable
+            key={request.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${request.name} proposed ${request.title}`}
+            onPress={() => router.push("/social-invitations")}
+            style={({ pressed }) => [s.insightRow, pressed && { opacity: 0.7 }]}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${request.name}'s profile`}
+              onPress={() => open(request.memberId)}
+            >
+              <Avatar person={request} size={42} />
+            </Pressable>
+            <View style={{ flex: 1 }}>
+              <Text style={text.label} numberOfLines={1}>
+                {request.name}
+              </Text>
+              <Text style={[text.muted, { fontSize: 12 }]} numberOfLines={1}>
+                {request.title}
+              </Text>
+            </View>
+            <View
+              style={[
+                s.statusPill,
+                request.status === "accepted" && { backgroundColor: "#DDF0E6" },
+                request.status === "declined" && { backgroundColor: "#F3E3E0" },
+              ]}
+            >
+              <Text style={s.statusPillText}>{request.status}</Text>
+            </View>
+          </Pressable>
+        ))}
+      </InsightSection>
+    </View>
+  );
+}
+/** Three-dot button over the top-right of your own Moment with a small menu. */
+function OwnMomentDropdown({
+  moment,
+  leaveOnDelete = false,
+  onReport,
+}: {
+  moment: Moment;
+  leaveOnDelete?: boolean;
+  onReport?: () => void;
+}) {
+  const client = useQueryClient();
+  const settings = useSocialQuery<SocialSettings>("settings");
+  const [open, setOpen] = useState(false),
+    [error, setError] = useState("");
+  async function run(fn: () => Promise<unknown>, leave = false) {
+    try {
+      setError("");
+      await fn();
+      void client.invalidateQueries({ queryKey: ["social"] });
+      setOpen(false);
+      if (leave) router.back();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  const others = [
+    {
+      label: `Mute ${moment.author.name}`,
+      icon: "volume-mute-outline",
+      onPress: () =>
+        void run(() =>
+          socialWrite(
+            "settings",
+            {
+              ...settings.data!,
+              muted: [
+                ...new Set([...(settings.data?.muted ?? []), moment.author.id]),
+              ],
+            },
+            "PATCH",
+          ),
+        ),
+    },
+    {
+      label: "Report Moment",
+      icon: "flag-outline",
+      danger: true,
+      onPress: () => {
+        setOpen(false);
+        onReport?.();
+      },
+    },
+  ] as const;
+  const mine = [
+    {
+      label: "Social settings",
+      icon: "settings-outline",
+      onPress: () => {
+        setOpen(false);
+        router.push("/social-settings");
+      },
+    },
+    {
+      label: "Make Only Me",
+      icon: "lock-closed-outline",
+      onPress: () =>
+        void run(() =>
+          socialWrite(
+            `moments/${moment.id}/audience`,
+            {
+              audience: "only_me",
+              allowed: [],
+              excluded: [],
+              allowReshare: false,
+            },
+            "PATCH",
+          ),
+        ),
+    },
+    {
+      label: "Delete Moment",
+      icon: "trash-outline",
+      danger: true,
+      onPress: () =>
+        void run(
+          () => socialWrite(`moments/${moment.id}`, undefined, "DELETE"),
+          leaveOnDelete,
+        ),
+    },
+  ] as const;
+  const items = moment.own ? mine : others;
+  return (
+    <View style={{ position: "absolute", top: 10, right: 10, zIndex: 5 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Moment options"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={({ pressed }) => [s.dotsButton, pressed && { opacity: 0.7 }]}
+      >
+        <Ionicons name="ellipsis-horizontal" size={20} color="#FFFFFF" />
+      </Pressable>
+      {open && (
+        <View style={s.dropdown}>
+          {items.map((item, index) => (
+            <Pressable
+              key={item.label}
+              accessibilityRole="menuitem"
+              onPress={item.onPress}
+              style={({ pressed }) => [
+                s.dropdownItem,
+                index > 0 && {
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderColor: c.line,
+                },
+                pressed && { backgroundColor: c.soft },
+              ]}
+            >
+              <Ionicons
+                name={item.icon}
+                size={16}
+                color={"danger" in item ? "#BA4034" : c.charcoal}
+              />
+              <Text
+                style={[
+                  s.dropdownText,
+                  "danger" in item && { color: "#BA4034" },
+                ]}
+              >
+                {item.label}
+              </Text>
+            </Pressable>
+          ))}
+          {!!error && <Text style={[s.error, { padding: 10 }]}>{error}</Text>}
+        </View>
+      )}
+    </View>
   );
 }
 export function MomentViewer() {
@@ -1597,12 +2389,16 @@ export function MomentViewer() {
   );
   const elapsed = useRef(0);
   const position = sequence.findIndex((m) => m.id === selected);
-  const views = useSocialQuery<
-    { id: string; name: string; viewedAt: string }[]
-  >(`moments/${selected}/views`, !!moment?.own);
-  const reactions = useSocialQuery<
-    { id: string; name: string; emoji: string }[]
-  >(`moments/${selected}/reactions`, !!moment?.own);
+  const nextMomentPhoto = sequence[position + 1]?.mediaPath;
+  useEffect(() => {
+    if (!nextMomentPhoto || position < 0) return;
+    void client.prefetchQuery({
+      queryKey: ["member-photo", nextMomentPhoto, 0],
+      queryFn: ({ signal }) => loadMemberPhoto("", signal, nextMomentPhoto),
+      staleTime: 300000,
+      gcTime: 300000,
+    });
+  }, [client, nextMomentPhoto, position]);
   function advance(direction: number) {
     const next = sequence[position + direction];
     if (next) {
@@ -1690,13 +2486,23 @@ export function MomentViewer() {
           />
         }
       />
-      <View style={[s.row, { marginTop: 16 }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${moment.author.name}'s profile`}
+        disabled={moment.own}
+        onPress={() => router.push(`/person?id=${moment.author.id}`)}
+        style={({ pressed }) => [
+          s.row,
+          { marginTop: 16, alignSelf: "flex-start" },
+          pressed && { opacity: 0.7 },
+        ]}
+      >
         <MemberPhoto
           id={moment.author.photoId ?? undefined}
           style={{ width: 36, height: 36, borderRadius: 18 }}
         />
         <Text style={text.label}>{moment.author.name}</Text>
-      </View>
+      </Pressable>
       <View style={[s.row, { marginVertical: 18, gap: 4 }]}>
         {(sequence.length ? sequence : [moment]).map((m, i) => (
           <View
@@ -1719,7 +2525,10 @@ export function MomentViewer() {
           </View>
         ))}
       </View>
-      <MomentContent moment={moment} large />
+      <View>
+        <MomentContent moment={moment} large />
+        {moment.own && <OwnMomentDropdown moment={moment} leaveOnDelete />}
+      </View>
       {!!moment.caption && (
         <Text style={[text.body, { marginVertical: 16 }]}>
           {moment.caption}
@@ -1748,24 +2557,13 @@ export function MomentViewer() {
       </View>
       {moment.own ? (
         <>
-          <Text style={text.label}>{views.data?.length ?? 0} views</Text>
-          {reactions.data?.map((r) => (
-            <Text key={r.id} style={text.body}>
-              {r.emoji} {r.name}
-            </Text>
-          ))}
-          {views.data?.map((v) => (
-            <Text key={v.id} style={text.muted}>
-              {v.name}
-            </Text>
-          ))}
+          <MomentInsights momentId={moment.id} />
           <Button
             variant="outline"
             onPress={() => router.push("/moment-create")}
           >
             Add Another Moment
           </Button>
-          <MomentMenu moment={moment} />
         </>
       ) : (
         <>
@@ -1892,24 +2690,25 @@ export function SocialPrivacySettings() {
           />
           <Text style={text.label}>Default Moment audience</Text>
           <View style={{ gap: 10, marginVertical: 16 }}>
-            {(["matches", "discover", "close_circle", "only_me"] as const).map(
-              (a) => (
-                <Chip
-                  key={a}
-                  selected={value.audience === a}
-                  onPress={() => change({ audience: a })}
-                >
+            {(
+              ["all", "matches", "discover", "close_circle", "only_me"] as const
+            ).map((a) => (
+              <Chip
+                key={a}
+                selected={value.audience === a}
+                onPress={() => change({ audience: a })}
+              >
+                {
                   {
-                    {
-                      matches: "All My Matches",
-                      discover: "Discover matches",
-                      close_circle: "Close Circle",
-                      only_me: "Only Me",
-                    }[a]
-                  }
-                </Chip>
-              ),
-            )}
+                    all: "Everyone (matches + Discover)",
+                    matches: "All My Matches",
+                    discover: "Discover matches",
+                    close_circle: "Close Circle",
+                    only_me: "Only Me",
+                  }[a]
+                }
+              </Chip>
+            ))}
           </View>
           <Toggle
             label="Allow sharing with authorized matches"
@@ -2072,6 +2871,7 @@ export function MomentArchive() {
   );
 }
 export function SocialUpdates() {
+  const manualRefresh = useManualRefresh();
   const result = useSocialNotifications(),
     client = useQueryClient();
   const labels: Record<string, string> = {
@@ -2095,8 +2895,8 @@ export function SocialUpdates() {
   return (
     <Screen
       width="reading"
-      refreshing={result.isRefetching}
-      onRefresh={() => void result.refetch()}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => result.refetch())}
     >
       <Header back title="Social updates" />
       <Button
@@ -2141,9 +2941,18 @@ export function SocialUpdates() {
             },
           ]}
         >
-          <Text style={text.label}>{n.actor.name}</Text>
-          <Text style={text.body}>{labels[n.kind]}</Text>
-          <Text style={text.muted}>{timeAgo(n.createdAt)}</Text>
+          <View style={[s.row, { alignItems: "flex-start", gap: 12 }]}>
+            <MemberPhoto
+              id={n.actor.photoId ?? undefined}
+              resizeMode="cover"
+              style={{ width: 46, height: 46, borderRadius: 23 }}
+            />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={text.label}>{n.actor.name}</Text>
+              <Text style={text.body}>{labels[n.kind]}</Text>
+              <Text style={text.muted}>{timeAgo(n.createdAt)}</Text>
+            </View>
+          </View>
         </Pressable>
       ))}
     </Screen>
@@ -2300,6 +3109,7 @@ function PlanProposal({
   );
 }
 export function SocialInvitations() {
+  const manualRefresh = useManualRefresh();
   const result = useSocialQuery<Invitation[]>("invitations"),
     client = useQueryClient();
   const [error, setError] = useState(""),
@@ -2323,8 +3133,8 @@ export function SocialInvitations() {
   return (
     <Screen
       width="reading"
-      refreshing={result.isRefetching}
-      onRefresh={() => void result.refetch()}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => result.refetch())}
     >
       <Header
         back
@@ -2391,6 +3201,194 @@ export function SocialInvitations() {
   );
 }
 const s = StyleSheet.create({
+  seeMore: { marginTop: 2, fontSize: 14, fontWeight: "700", color: c.muted },
+  carouselArrow: {
+    position: "absolute",
+    top: "50%",
+    marginTop: -15,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
+  carouselCount: {
+    position: "absolute",
+    top: 10,
+    right: 56,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: "rgba(0,0,0,0.5)",
+  },
+  carouselCountText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  carouselDots: {
+    position: "absolute",
+    bottom: 10,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 5,
+  },
+  carouselDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "rgba(255,255,255,0.55)",
+  },
+  carouselDotOn: { backgroundColor: "#FFFFFF" },
+  thumb: {
+    width: 84,
+    height: 104,
+    borderRadius: 14,
+    overflow: "hidden",
+    backgroundColor: c.soft,
+  },
+  thumbRemove: {
+    position: "absolute",
+    top: 5,
+    right: 5,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
+  thumbAdd: {
+    width: 84,
+    height: 104,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    borderColor: c.coralBright,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+  },
+  overlayAuthor: {
+    position: "absolute",
+    top: 10,
+    left: 12,
+    right: 64,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  overlayName: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
+    textShadowColor: "rgba(0,0,0,0.4)",
+    textShadowRadius: 4,
+  },
+  overlaySub: {
+    color: "#FFFFFFDD",
+    fontSize: 12,
+    textShadowColor: "rgba(0,0,0,0.4)",
+    textShadowRadius: 4,
+  },
+  planChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    backgroundColor: "#FFE1D5",
+  },
+  planChipText: { fontSize: 13, fontWeight: "700", color: c.coralBright },
+  dotsButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
+  dropdown: {
+    position: "absolute",
+    top: 42,
+    right: 0,
+    minWidth: 176,
+    borderRadius: 14,
+    overflow: "hidden",
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.line,
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
+  dropdownItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  dropdownText: { fontSize: 14, fontWeight: "600", color: c.charcoal },
+  statTile: {
+    flex: 1,
+    alignItems: "center",
+    gap: 2,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: "#FFF1EA",
+    borderWidth: 1,
+    borderColor: "#FFD9CC",
+  },
+  statValue: { fontSize: 22, fontWeight: "800", color: c.charcoal },
+  statLabel: { fontSize: 11, color: c.muted, fontWeight: "600" },
+  insightCard: {
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.line,
+  },
+  insightCount: {
+    minWidth: 24,
+    paddingHorizontal: 7,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.soft,
+  },
+  insightCountText: { fontSize: 12, fontWeight: "700", color: c.teal },
+  insightRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  faceName: { fontSize: 12, color: c.charcoal, fontWeight: "600" },
+  emojiBadge: {
+    position: "absolute",
+    right: -6,
+    bottom: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.line,
+  },
+  statusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: "#FFF1D6",
+  },
+  statusPillText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: c.charcoal,
+    textTransform: "capitalize",
+  },
   row: { flexDirection: "row", alignItems: "center", gap: 10 },
   badge: {
     position: "absolute",
@@ -2480,6 +3478,38 @@ const s = StyleSheet.create({
     borderTopRightRadius: 28,
     padding: 20,
   },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingTop: 4,
+    paddingBottom: 12,
+  },
+  pageTitle: {
+    fontSize: 30,
+    fontWeight: "800",
+    color: c.charcoal,
+    letterSpacing: -0.8,
+  },
+  pageSub: { fontSize: 13, color: c.muted, marginTop: -1 },
+  roundIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: c.white,
+    borderWidth: 1,
+    borderColor: c.line,
+  },
+  momentPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    height: 42,
+    paddingLeft: 10,
+    paddingRight: 16,
+    borderRadius: 21,
+  },
+  momentPillText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
   scopeHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -2489,8 +3519,7 @@ const s = StyleSheet.create({
     marginBottom: 2,
   },
   scopeTrack: {
-    width: 244,
-    flexShrink: 1,
+    flex: 1,
     flexDirection: "row",
     padding: 3,
     gap: 3,
@@ -2501,7 +3530,7 @@ const s = StyleSheet.create({
   },
   scopeOption: {
     flex: 1,
-    minHeight: 30,
+    minHeight: 38,
     paddingHorizontal: 8,
     borderRadius: 999,
     flexDirection: "row",
@@ -2517,7 +3546,7 @@ const s = StyleSheet.create({
     shadowRadius: 5,
     elevation: 2,
   },
-  scopeText: { fontSize: 12, fontWeight: "700", letterSpacing: 0.1 },
+  scopeText: { fontSize: 14, fontWeight: "700", letterSpacing: 0.1 },
   scopeDialogBackdrop: {
     flex: 1,
     justifyContent: "center",
@@ -2583,11 +3612,82 @@ const s = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 16,
-    backgroundColor: "#FFE9E0",
-    borderWidth: 1,
-    borderColor: "#FFD0C2",
   },
-  inviteText: { flex: 1, color: c.charcoal, fontSize: 13, fontWeight: "600" },
+  eventBanner: {
+    height: 108,
+    marginTop: 12,
+    borderRadius: 0,
+    overflow: "hidden",
+    justifyContent: "center",
+    backgroundColor: c.teal,
+  },
+  eventBannerBody: { paddingLeft: 16, paddingRight: 110, gap: 3 },
+  eventBannerTag: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.22)",
+  },
+  eventBannerTagText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 1,
+  },
+  eventBannerTitle: {
+    color: "#FFFFFF",
+    fontSize: 19,
+    fontWeight: "800",
+    textShadowColor: "rgba(0,0,0,0.35)",
+    textShadowRadius: 6,
+  },
+  eventBannerSub: { color: "#FFFFFFE6", fontSize: 12, fontWeight: "600" },
+  eventBannerCta: {
+    position: "absolute",
+    right: 12,
+    top: "50%",
+    marginTop: -16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 13,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "#FFFFFF",
+  },
+  eventBannerCtaText: { fontSize: 13, fontWeight: "800", color: c.charcoal },
+  eventTeaser: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: "#E4EFEB",
+    borderWidth: 1,
+    borderColor: "#CFE3DD",
+  },
+  eventTeaserIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: c.teal,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  eventTeaserText: {
+    flex: 1,
+    color: c.charcoal,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  eventTeaserLink: { color: c.teal, fontSize: 13, fontWeight: "700" },
+  inviteText: { flex: 1, color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
   linkRow: {
     flexDirection: "row",
     justifyContent: "center",

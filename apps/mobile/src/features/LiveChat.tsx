@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -33,7 +33,10 @@ import {
   useKeyboardVisible,
 } from "../components/ui";
 import { MemberPhoto } from "./LiveDiscover";
-import { api } from "../services/api";
+import { api, ApiError } from "../services/api";
+import { useCurrentAccount } from "../services/account";
+import { useOutbox } from "../services/outbox";
+import { useManualRefresh } from "../services/manualRefresh";
 import {
   attachmentLabel,
   attachmentUrl,
@@ -68,6 +71,7 @@ import { usePlanGroups } from "../services/planGroups";
 
 type ChatView = "direct" | "groups";
 export function LiveChatList() {
+  const manualRefresh = useManualRefresh();
   const params = useLocalSearchParams<{ view?: string }>();
   const [view, setView] = useState<ChatView>(
     params.view === "groups" ? "groups" : "direct",
@@ -92,11 +96,8 @@ export function LiveChatList() {
   );
   return (
     <Screen
-      refreshing={query.isRefetching || groups.isRefetching}
-      onRefresh={() => {
-        void query.refetch();
-        void groups.refetch();
-      }}
+      refreshing={manualRefresh.refreshing}
+      onRefresh={() => manualRefresh.run(() => Promise.all([query.refetch(), groups.refetch()]))}
     >
       <Header
         title="Your conversations"
@@ -298,12 +299,16 @@ const STARTERS = [
 export function LiveConversation({ id }: { id?: string }) {
   const layout = useAppLayout();
   const thread = useThread(id);
+  const account = useCurrentAccount();
+  const outbox = useOutbox("direct", id, account.data?.user._id);
   const client = useQueryClient();
   const [message, setMessage] = useState("");
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendingText, setSendingText] = useState("");
+  const [pendingClientId, setPendingClientId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [options, setOptions] = useState(false);
   const [playOpen, setPlayOpen] = useState(false);
@@ -329,7 +334,25 @@ export function LiveConversation({ id }: { id?: string }) {
   // Home-indicator space is only needed while the keyboard is closed.
   const insets = useSafeAreaInsets();
   const bottom = keyboard ? 0 : insets.bottom;
-  const data = thread.error ? undefined : thread.data;
+  // A failed background refresh does not make previously loaded messages
+  // unavailable. Explicit authorization failures must hide them immediately.
+  const accessDenied = thread.error instanceof ApiError && [401, 403, 404].includes(thread.error.status);
+  const data = accessDenied ? undefined : thread.data;
+  useEffect(() => {
+    if (!accessDenied || !id) return;
+    // Remove both the latest page and locally loaded older messages so a later
+    // render cannot expose them after the server has denied access.
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      setHistory(null);
+      setSelectedMessage(null);
+      setReplyingTo(null);
+      setViewing(null);
+      client.setQueryData<ConversationThread | null>(["conversation", id], null);
+    });
+    return () => { cancelled = true; };
+  }, [accessDenied, client, id]);
   const older = history?.id === id ? history : null;
   const allMessages = [
     ...new Map(
@@ -375,6 +398,7 @@ export function LiveConversation({ id }: { id?: string }) {
     if ((!body && !pending) || sending || !data) return;
     setSending(true);
     setError("");
+    if (!pending) setSendingText(body);
     if (
       !submission.current ||
       submission.current.text !== body ||
@@ -387,7 +411,13 @@ export function LiveConversation({ id }: { id?: string }) {
         replyTo: replyingTo?.id,
         clientId: newChatSubmissionId(),
       };
+    if (!pending) setPendingClientId(submission.current.clientId);
     try {
+      if (!pending && Platform.OS !== "web") {
+        await outbox.enqueue({id:submission.current.clientId,kind:"direct",target:data.id,text:body,replyTo:submission.current.replyTo});
+        setMessage(""); setReplyingTo(null); submission.current=null;
+        return;
+      }
       const sent = pending
         ? await sendChatAttachment(
             data.id,
@@ -410,6 +440,8 @@ export function LiveConversation({ id }: { id?: string }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Message not sent. Try again.");
     } finally {
+      setSendingText("");
+      setPendingClientId(null);
       setSending(false);
     }
   }
@@ -455,7 +487,6 @@ export function LiveConversation({ id }: { id?: string }) {
       setLoadingOlder(false);
     }
   }
-  const lastOwn = [...allMessages].reverse().find((m) => m.own);
   const member = data.member;
 
   return (
@@ -752,7 +783,7 @@ export function LiveConversation({ id }: { id?: string }) {
                         ]}
                       >
                         {formatChatTime(msg.createdAt)}
-                        {msg.id === lastOwn?.id && msg.readAt ? " · Seen" : ""}
+                        {msg.own && !msg.deleted ? (msg.readAt ? " · Read" : msg.deliveredAt ? " · Delivered" : " · Sent") : ""}
                       </Text>
                       {!msg.own && (
                         <Pressable
@@ -775,6 +806,8 @@ export function LiveConversation({ id }: { id?: string }) {
                 ))}
               </>
             )}
+            {!!sendingText && !outbox.items.some((item) => item.id === pendingClientId) && !allMessages.some((item) => item.clientId && item.clientId === pendingClientId) && <View style={[s.bubbleRow, { alignSelf: "flex-end", maxWidth: Math.min(560, layout.width * 0.86) }]}><View style={{ flexShrink: 1 }}><View style={[s.bubble, { backgroundColor: c.coralBright, borderBottomRightRadius: 5 }]}><Text style={{ color: c.white, fontSize: 14, lineHeight: 21 }}>{sendingText}</Text></View><Text style={[s.meta, { alignSelf: "flex-end" }]}>Sending…</Text></View></View>}
+            {outbox.items.filter((item) => !allMessages.some((message) => message.clientId === item.id)).map((item) => <View key={item.id} style={[s.bubbleRow,{alignSelf:"flex-end",maxWidth:Math.min(560,layout.width*0.86)}]}><View style={{flexShrink:1}}><View style={[s.bubble,{backgroundColor:c.coralBright,borderBottomRightRadius:5}]}><Text style={{color:c.white,fontSize:14,lineHeight:21}}>{item.text}</Text></View><Text style={[s.meta,{alignSelf:"flex-end"}]}>{item.status === "failed" ? "Could not send" : "Waiting to send"}</Text>{item.status === "failed" && <View style={{flexDirection:"row",gap:12,justifyContent:"flex-end"}}><Pressable onPress={()=>void outbox.retry(item.id)}><Text style={text.label}>Retry</Text></Pressable><Pressable onPress={()=>void outbox.discard(item.id)}><Text style={text.label}>Remove</Text></Pressable></View>}</View></View>)}
             <ChatPlay
               conversationId={data.id}
               canSend={data.canSend}
@@ -785,6 +818,8 @@ export function LiveConversation({ id }: { id?: string }) {
             />
           </ScrollView>
         </ChatBackground>
+        {thread.error && !accessDenied ? <Text accessibilityRole="alert" style={s.error}>Could not refresh messages. Showing your last loaded conversation.</Text> : null}
+        {outbox.error ? <Text accessibilityRole="alert" style={s.error}>Could not load queued messages. Check device storage and retry.</Text> : null}
         {!!error && (
           <Text accessibilityRole="alert" style={s.error}>
             {error}

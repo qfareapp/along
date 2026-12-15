@@ -22,6 +22,7 @@ import {
 } from "./onboarding.js";
 import { pairKey, openConversation, assertCanSend } from "./chat.js";
 import { PlanInvitation, SocialNotification } from "./social-models.js";
+import { requireVerifiedIdentity } from "./identity-required.js";
 import { chatEvents } from "./chat-events.js";
 import {
   GameDefinition,
@@ -919,6 +920,7 @@ export function playRouter() {
     "/sessions/:id/make-plan",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const session = await authorizedSession(req.userId!, req.params.id);
       if (session.status !== "completed")
         throw fail(409, "Complete the game together first.");

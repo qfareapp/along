@@ -1,10 +1,12 @@
+import type { Event as SponsoredEvent } from "../features/Experiences";
 import { useQuery } from "@tanstack/react-query";
 import { api, demoMode } from "./api";
 import { useCompletion } from "./onboarding";
 import type { PlanRecord } from "./plans";
 export type SocialFeedItem =
   | { kind: "moment"; id: string; moment: Moment }
-  | { kind: "plan"; id: string; plan: PlanRecord };
+  | { kind: "plan"; id: string; plan: PlanRecord }
+  | { kind: "sponsored"; id: string; event: SponsoredEvent };
 export type Moment = {
   id: string;
   own: boolean;
@@ -23,10 +25,12 @@ export type Moment = {
   viewed: boolean;
   reaction: string | null;
   mediaPath: string | null;
+  /** Every photo of a multi-photo Moment, in order (up to 6). */
+  mediaPaths?: string[];
 };
 export type SocialSettings = {
   enabled: boolean;
-  audience: "matches" | "discover" | "close_circle" | "only_me";
+  audience: "all" | "matches" | "discover" | "close_circle" | "only_me";
   closeCircle: string[];
   hidden: string[];
   muted: string[];
@@ -36,7 +40,7 @@ export type SocialSettings = {
   notifications: boolean;
 };
 export type SocialNotification = {
-  actor: { id: string; name: string };
+  actor: { id: string; name: string; photoId?: string | null };
   id: string;
   kind: string;
   momentId: string | null;

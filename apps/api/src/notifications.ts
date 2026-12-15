@@ -4,6 +4,7 @@ import { authenticate, type AuthedRequest } from "./auth.js";
 import { Activity, ActivityInterest, User } from "./models.js";
 import { fail, requireReady } from "./onboarding.js";
 import { acceptActivityInterest, activityScope } from "./activities.js";
+import { photoIdsFor } from "./social.js";
 
 // Interest records are the durable notifications, including likes made before this feature.
 async function visibleInterests(userId: string) {
@@ -47,6 +48,19 @@ export function notificationsRouter() {
       .lean();
     const titles = new Map(activities.map((a) => [String(a._id), a.title]));
     const names = new Map(users.map((u) => [String(u._id), u.name]));
+    const creatorOf = (activityId: unknown) =>
+      String(
+        activities.find((a) => String(a._id) === String(activityId))?.creator,
+      );
+    const faces = await photoIdsFor([
+      ...new Set(
+        interests.map((i) =>
+          String(i.user) === req.userId
+            ? creatorOf(i.activity)
+            : String(i.user),
+        ),
+      ),
+    ]);
     res.json({
       data: interests.map((i) => ({
         id: String(i._id),
@@ -65,8 +79,13 @@ export function notificationsRouter() {
                       ?.creator,
                   ),
                 ),
+                photoId: faces.get(creatorOf(i.activity)) ?? null,
               }
-            : { id: String(i.user), name: names.get(String(i.user)) },
+            : {
+                id: String(i.user),
+                name: names.get(String(i.user)),
+                photoId: faces.get(String(i.user)) ?? null,
+              },
         role: String(i.user) === req.userId ? "applicant" : "owner",
         status: i.status ?? "pending",
         conversationId: i.conversation ? String(i.conversation) : null,

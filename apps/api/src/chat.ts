@@ -190,8 +190,10 @@ const serialize = (
     _id: unknown;
     conversation?: unknown;
     sender: unknown;
+    clientId?: string | null;
     text?: string | null;
     createdAt?: Date;
+    deliveredAt?: Date | null;
     readAt?: Date | null;
     replyTo?: unknown;
     deletedAt?: Date | null;
@@ -212,7 +214,9 @@ const serialize = (
   deleted: !!m.deletedAt,
   replyToId: !m.deletedAt && m.replyTo ? String(m.replyTo) : null,
   own: String(m.sender) === userId,
+  clientId: String(m.sender) === userId ? (m.clientId ?? null) : null,
   createdAt: m.createdAt,
+  deliveredAt: m.deliveredAt ?? null,
   readAt: m.readAt ?? null,
   gameInvitationId: !m.deletedAt && m.gameInvitation ? String(m.gameInvitation) : null,
   gameSessionId: !m.deletedAt && m.gameSession ? String(m.gameSession) : null,
@@ -680,6 +684,31 @@ export function chatRouter() {
   router.get("/", inbox); // Legacy envelope; bounded first page.
   router.get("/inbox", inbox);
 
+  // Deliver a bounded batch to the recipient app without marking it read.
+  router.get("/:id/pending-delivery", async (req: AuthedRequest, res) => {
+    const { conversation } = await openConversation(req.userId!, String(req.params.id));
+    const messages = await Message.find({
+      conversation: conversation._id, sender: { $ne: req.userId },
+      deliveredAt: null, readAt: null, deletedAt: null,
+    }).sort({ _id: 1 }).limit(100).lean();
+    res.json({ data: messages.map((message) => serialize(message, req.userId!)) });
+  });
+
+  // Called only after the recipient app has received the inbox response.
+  // Limit acknowledgements to the specific message the device received.
+  router.post("/:id/delivered", async (req: AuthedRequest, res) => {
+    const { messageIds } = z.object({
+      messageIds: z.array(z.string().regex(/^[a-f\d]{24}$/i)).min(1).max(100),
+    }).strict().parse(req.body);
+    const { conversation } = await openConversation(req.userId!, String(req.params.id));
+    const result = await Message.updateMany({
+      _id: { $in: messageIds }, conversation: conversation._id,
+      sender: { $ne: req.userId }, deliveredAt: null, deletedAt: null,
+    }, { $set: { deliveredAt: new Date() } });
+    if (result.modifiedCount) chatEvents.emit("changed", String(conversation._id));
+    res.status(204).end();
+  });
+
   router.get("/:id", async (req: AuthedRequest, res) => {
     const userId = req.userId!;
     const { conversation, match, other, otherId, airportCanSend } =
@@ -710,7 +739,7 @@ export function chatRouter() {
     const more = messages.length > 100;
     if (more) messages.pop();
     if (!after) messages.reverse();
-    await Message.updateMany(
+    const markedRead = await Message.updateMany(
       {
         _id: { $in: messages.map((m) => m._id) },
         conversation: conversation._id,
@@ -719,6 +748,8 @@ export function chatRouter() {
       },
       { $set: { readAt: new Date() } },
     );
+    if (markedRead.modifiedCount > 0)
+      chatEvents.emit("changed", String(conversation._id));
     const me = await User.findById(userId).select("restrictions").lean();
     res.json({
       data: {

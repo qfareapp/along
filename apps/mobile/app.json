@@ -18,7 +18,7 @@
     "android": {
       "package": "com.qfareapp.along",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 8,
+      "versionCode": 10,
       "blockedPermissions": [
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_MEDIA_VIDEO",
@@ -65,11 +65,12 @@
         "expo-image-picker",
         {
           "photosPermission": "Choose photos for your profile, Moments and chats.",
-          "cameraPermission": "Take a photo to send in a chat.",
+          "cameraPermission": "Take photos for chats and optional profile photo matching.",
           "microphonePermission": false
         }
       ],
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-sqlite"
     ],
     "extra": {
       "router": {

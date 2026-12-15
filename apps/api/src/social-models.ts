@@ -21,9 +21,12 @@ const moment = new Schema(
       default: "teal",
     },
     media: { type: String, select: false },
+    /** Photos 2..6 of a multi-photo Moment; `media` holds the first. */
+    extraMedia: { type: [String], select: false, default: [] },
+    mediaCount: { type: Number, min: 0, max: 6 },
     audience: {
       type: String,
-      enum: ["matches", "discover", "close_circle", "only_me"],
+      enum: ["all", "matches", "discover", "close_circle", "only_me"],
       default: "matches",
     },
     allowed: [{ type: Schema.Types.ObjectId, ref: "User" }],
@@ -69,7 +72,7 @@ const settings = new Schema(
     enabled: { type: Boolean, default: true },
     audience: {
       type: String,
-      enum: ["matches", "discover", "close_circle", "only_me"],
+      enum: ["all", "matches", "discover", "close_circle", "only_me"],
       default: "matches",
     },
     closeCircle: [{ type: Schema.Types.ObjectId, ref: "User" }],

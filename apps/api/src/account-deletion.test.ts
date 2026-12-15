@@ -13,9 +13,11 @@ const { createApp } = await import("./app.js");
 const { User, Profile, ProfilePhoto, Activity, RefreshSession, Message, Report, Match, Conversation, ProfileSwipe, OnboardingEvent } = await import("./models.js");
 const { SocialMoment, MomentReaction, SocialSettings } = await import("./social-models.js");
 const { MediaDeletion, AccountDeletion, eraseAccount, cleanupDeletedAccounts } = await import("./account-deletion.js");
-const { VibeCheck } = await import("./vibe-check-models.js");
+const { VibeCheck, VibeAttempt } = await import("./vibe-check-models.js");
+const { GameInvitation, GameSession, GamePlayRequest } = await import("./play-models.js");
 const { eligibleProfile } = await import("./test-fixtures.js");
 const { tokens } = await import("./auth.js");
+const { ExperienceBooking, ExperienceCoupon, ExperienceAttendance, ExperienceRedemptionRequest } = await import("./experience-models.js");
 const password = "Delete-me-locally-2026";
 let db: MongoMemoryReplSet, app = createApp();
 let userId = "", access = "", refresh = "";
@@ -47,6 +49,19 @@ test("a wrong password leaves the account untouched without ending the session",
   assert.equal((await request(app).get("/api/v1/users/me").auth(access, { type: "bearer" })).status, 200);
 });
 
+test("account deletion revokes pending experience coupons and removes member attendance", async () => {
+  const branchId = new mongoose.Types.ObjectId();
+  const booking = await ExperienceBooking.create({ activity: new mongoose.Types.ObjectId(), branchId, confirmedMembers: [userId], startsAt: new Date(), endsAt: new Date(Date.now() + 60000), terms: {} });
+  const coupon = await ExperienceCoupon.create({ booking: booking._id, codeHash: crypto.randomBytes(32).toString("hex"), validFrom: new Date(), validUntil: new Date(Date.now() + 60000), status: "REDEMPTION_PENDING" });
+  const redemption = await ExperienceRedemptionRequest.create({ coupon: coupon._id, booking: booking._id, branchId, staffId: new mongoose.Types.ObjectId(), eligibleMembers: [userId], requiredAttendance: 1, billSnapshot: {}, expiresAt: new Date(Date.now() + 30000), status: "AWAITING_APPROVAL" });
+  await ExperienceAttendance.create({ request: redemption._id, member: userId, status: "PENDING" });
+  assert.equal((await remove({ password })).status, 204);
+  assert.equal((await ExperienceBooking.findById(booking._id))?.status, "cancelled");
+  assert.equal((await ExperienceCoupon.findById(coupon._id))?.status, "REVOKED");
+  assert.equal((await ExperienceRedemptionRequest.findById(redemption._id))?.status, "CANCELLED");
+  assert.equal(await ExperienceAttendance.countDocuments({ member: userId }), 0);
+});
+
 test("deleting erases personal profile content, revokes sessions and hides the member", async () => {
   assert.equal((await remove({ password })).status, 204);
   const user = await User.findById(userId).select("+birthDate +passwordHash").lean();
@@ -66,6 +81,23 @@ test("deleting erases personal profile content, revokes sessions and hides the m
   assert.equal((await request(app).post("/api/v1/auth/refresh").send({ refreshToken: refresh })).status, 401);
   const login = await request(app).post("/api/v1/auth/login").send({ email: "leaving@example.test", password });
   assert.equal(login.status, 401);
+});
+
+test("account deletion removes related Vibe Check attempts and game records", async () => {
+  const other = await User.create({ name: "Remaining", email: "game-other@example.test", birthDate: "1997-01-01", passwordHash: "fixture" });
+  const third = await User.create({ name: "Third", email: "game-third@example.test", birthDate: "1997-01-01", passwordHash: "fixture" });
+  const attempt = await VibeAttempt.create({ owner: userId, visitor: other._id, revision: 1, matches: 3, total: 5, threshold: 60, passed: true, status: "pending" });
+  const unrelated = await VibeAttempt.create({ owner: other._id, visitor: third._id, revision: 1, matches: 3, total: 5, threshold: 60, passed: true, status: "pending" });
+  const invitation = await GameInvitation.create({ host: userId, recipient: other._id, status: "accepted" });
+  const session = await GameSession.create({ invitation: invitation._id, players: [userId, other._id], conversation: new mongoose.Types.ObjectId(), questions: [], status: "playing" });
+  await GameInvitation.updateOne({ _id: invitation._id }, { $set: { session: session._id } });
+  const playRequest = await GamePlayRequest.create({ invitation: invitation._id, user: other._id, status: "accepted" });
+  assert.equal((await remove({ password })).status, 204);
+  assert.equal(await VibeAttempt.exists({ _id: attempt._id }), null);
+  assert.ok(await VibeAttempt.exists({ _id: unrelated._id }));
+  assert.equal(await GameSession.exists({ _id: session._id }), null);
+  assert.equal(await GameInvitation.exists({ _id: invitation._id }), null);
+  assert.equal(await GamePlayRequest.exists({ _id: playRequest._id }), null);
 });
 
 test("deletion removes authored content, queues every asset, preserves other members and limits report retention", async () => {

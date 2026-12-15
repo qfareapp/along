@@ -7,9 +7,11 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { MulterError } from "multer";
 import { config } from "./config.js";
+import { experienceRedemptionRouter } from "./experience-redemption-router.js";
 import { observeRequests, diagnosticsRouter } from "./observability.js";
 import { runtimeStatus } from "./runtime-status.js";
 import { appRateLimits } from "./rate-limits.js";
+import { requireVerifiedIdentity } from "./identity-required.js";
 import { adminRouter } from "./admin/router.js";
 import { discoveryRouter } from "./discovery.js";
 import { chatRouter, pairKey } from "./chat.js";
@@ -52,6 +54,7 @@ import { safetyRouter } from "./safety.js";
 import { publicPoliciesRouter } from "./public-policies.js";
 import { passwordRecoveryRouter } from "./password-recovery.js";
 import { emailLoginRouter } from "./email-login.js";
+import { restaurantPartnerRouter } from "./restaurant-partner-router.js";
 import { EmailLoginChallenge } from "./email-login-models.js";
 import { policyVersion } from "../../../packages/policies/index.js";
 import { communitiesRouter } from "./communities.js";
@@ -132,10 +135,20 @@ export function createApp() {
   });
   const authLimit = rateLimit({ windowMs: 15 * 60000, limit: 20 });
   app.use("/api/v1/admin", adminRouter());
+  app.use("/api/v1/business", restaurantPartnerRouter());
   app.use("/api/v1/auth/password", passwordRecoveryRouter());
-  app.use("/api/v1/auth/otp", async (_req, _res, next) => {
-    try { await EmailLoginChallenge.init(); next(); } catch (error) { next(error); }
-  }, emailLoginRouter());
+  app.use(
+    "/api/v1/auth/otp",
+    async (_req, _res, next) => {
+      try {
+        await EmailLoginChallenge.init();
+        next();
+      } catch (error) {
+        next(error);
+      }
+    },
+    emailLoginRouter(),
+  );
   app.use("/api/v1/diagnostics", diagnosticsRouter());
   app.use("/api/v1", safetyRouter());
   app.use("/api/v1/discovery", discoveryRouter());
@@ -149,10 +162,11 @@ export function createApp() {
   app.use("/api/v1/vibe-checks", vibeChecksRouter());
   app.use("/api/v1/push-devices", pushDevicesRouter());
   app.use("/api/v1/activities", activitiesRouter());
+  app.use("/api/v1/experience-redemptions", experienceRedemptionRouter());
   const onboarding = onboardingRouter();
   app.use("/api/v1", (req, res, next) => {
     if (
-      /^\/(onboarding(?:\/|$)|profile\/(completion|eligibility|dating-preferences|activate-discovery|optional|photos)(?:\/|$)|auth\/contact(?:\/|$))/.test(
+      /^\/(onboarding(?:\/|$)|profile\/(completion|eligibility|dating-preferences|activate-discovery|optional|photos|photo-match)(?:\/|$)|auth\/contact(?:\/|$))/.test(
         req.path,
       )
     )
@@ -262,7 +276,13 @@ export function createApp() {
     res.json({
       data: {
         user: found
-          ? { ...user, age: birthDate ? ageOn(birthDate) : null }
+          ? {
+              ...user,
+              photoMatched:
+                !!profile?.photoMatchedId &&
+                profile.photoMatchedId === profile.photos?.[0],
+              age: birthDate ? ageOn(birthDate) : null,
+            }
           : null,
         profile,
         completion: await completion(req.userId!),
@@ -346,6 +366,7 @@ export function createApp() {
     authenticate,
     requireReady,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const user = await User.findById(req.userId);
       if (user?.restrictions?.posting)
         throw fail(403, "Posting is restricted. Contact support to appeal.");
@@ -437,7 +458,8 @@ export function createApp() {
       const data = input.communityId
         ? await mongoose.connection.transaction(create)
         : await create();
-      if (data.community) communityEvents.emit("changed", String(data.community));
+      if (data.community)
+        communityEvents.emit("changed", String(data.community));
       res.status(201).json({ data });
     },
   );
@@ -527,7 +549,7 @@ export function createApp() {
         if (
           existing.community &&
           input.startsAt &&
-          ["expired", "closed"].includes(existing.ownerState)
+          ["expired", "closed", "paused"].includes(existing.ownerState)
         ) {
           const { community } = await communityAccess(
             req.userId!,
@@ -564,10 +586,11 @@ export function createApp() {
             $set: {
               ...input,
               ...audience,
-              // Extending an expired or closed plan to a new date reopens it.
+              // Rescheduling a stopped or expired plan reopens it if moderation permits.
               ...(input.startsAt &&
               (existing.ownerState === "expired" ||
-                existing.ownerState === "closed")
+                existing.ownerState === "closed" ||
+                existing.ownerState === "paused")
                 ? { ownerState: "live" }
                 : {}),
             },
@@ -646,7 +669,8 @@ export function createApp() {
     if (status === 500) console.error("API request failed:", err.name);
     res.status(status).json({
       error: {
-        code: status === 500 ? "INTERNAL_ERROR" : "REQUEST_FAILED",
+        code:
+          status === 500 ? "INTERNAL_ERROR" : (err.apiCode ?? "REQUEST_FAILED"),
         message:
           status === 500 ? "Something went wrong. Try again." : err.message,
       },

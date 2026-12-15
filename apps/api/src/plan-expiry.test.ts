@@ -136,3 +136,29 @@ test("ended plans prompt the owner until extended, closed or expired, and sink i
   for (const id of [toClose._id, toExpire._id])
     assert.equal((await get(`activities/${id}`, 1)).status, 404);
 });
+
+test("closed and elapsed plans stay out of discovery and return after the owner reschedules", async () => {
+  const future = new Date(Date.now() + 3600000);
+  const event = await Activity.create(input({title:"Visibility lifecycle test", startsAt:future, endsAt:new Date(+future+3600000)}));
+  const eventId = String(event._id);
+  async function listed() {
+    const res = await get("activities/browse?q=Visibility%20lifecycle%20test", 1);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data.items.some((row:any)=>row._id === eventId);
+  }
+  assert.equal(await listed(), true);
+  const closed=await request(app).patch(`/api/v1/activities/${eventId}/state`).set("Authorization",auth[0]).send({state:"closed"});
+  assert.equal(closed.status,200);
+  assert.equal(await listed(),false);
+  const mine=await get("activities/browse?owner=true&q=Visibility%20lifecycle%20test",0);
+  assert.equal(mine.body.data.items.some((row:any)=>row._id === eventId),true);
+  const next=new Date(Date.now()+7200000);
+  const extended=await request(app).patch(`/api/v1/activities/${eventId}`).set("Authorization",auth[0]).send({startsAt:next.toISOString(),endsAt:new Date(+next+3600000).toISOString()});
+  assert.equal(extended.status,200,JSON.stringify(extended.body));
+  assert.equal(await listed(),true);
+  await Activity.updateOne({_id:event._id},{$set:{startsAt:new Date(Date.now()-7200000),endsAt:new Date(Date.now()-1000)}});
+  assert.equal(await listed(),false);
+  const rescheduled=await request(app).patch(`/api/v1/activities/${eventId}`).set("Authorization",auth[0]).send({startsAt:next.toISOString(),endsAt:new Date(+next+3600000).toISOString()});
+  assert.equal(rescheduled.status,200,JSON.stringify(rescheduled.body));
+  assert.equal(await listed(),true);
+});

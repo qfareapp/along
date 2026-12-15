@@ -1,8 +1,13 @@
-import { Router } from "express";
+import { ExperienceEvent } from "./experience-models.js";
+import { experienceEventCards } from "./experience-event-cards.js";
+import { Router, type Response } from "express";
 import { enqueuePush } from "./push.js";
 import mongoose from "mongoose";
 import multer from "multer";
-import { compressPhoto } from "./compress-photo.js";
+import { moderateImage } from "./image-moderation.js";
+import { config } from "./config.js";
+import { requireVerifiedIdentity } from "./identity-required.js";
+import { compressPhoto, MAX_MOMENT_PHOTO_BYTES } from "./compress-photo.js";
 import { rateLimit } from "express-rate-limit";
 import { memberRateKey, rateLimitMessage } from "./rate-limits.js";
 import { z } from "zod";
@@ -47,7 +52,13 @@ const id = (v: unknown) => {
   return new mongoose.Types.ObjectId(v);
 };
 const ids = z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(200);
-const audience = z.enum(["matches", "discover", "close_circle", "only_me"]);
+const audience = z.enum([
+  "all",
+  "matches",
+  "discover",
+  "close_circle",
+  "only_me",
+]);
 const feedMode = z.enum(["matches", "discover"]).default("matches");
 export const socialDefaults = {
   enabled: true,
@@ -132,7 +143,7 @@ type Moment = mongoose.InferSchemaType<typeof SocialMoment.schema> & {
 const includes = (values: readonly unknown[], user: string) =>
   values.some((v) => String(v) === user);
 const audienceMembers = (scope: Scope, moment: Moment) =>
-  moment.audience === "discover"
+  moment.audience === "discover" || moment.audience === "all"
     ? [...new Set([...scope.connections, ...scope.discoverAuthors])]
     : scope.connections;
 function permits(scope: Scope, moment: Moment) {
@@ -144,6 +155,12 @@ function permits(scope: Scope, moment: Moment) {
     includes(scope.byUser.get(author)?.hidden ?? [], scope.userId)
   )
     return false;
+  // "all" is visible to matches and to people in the author's Discover reach.
+  if (moment.audience === "all")
+    return (
+      scope.connections.includes(author) ||
+      scope.discoverAuthors.includes(author)
+    );
   return moment.audience === "discover"
     ? scope.discoverAuthors.includes(author)
     : scope.connections.includes(author) &&
@@ -157,7 +174,7 @@ export async function authorizedMoment(
 ) {
   const [scope, moment] = await Promise.all([
     socialScope(userId),
-    SocialMoment.findById(id(momentId)).select("+media").lean(),
+    SocialMoment.findById(id(momentId)).select("+media +extraMedia").lean(),
   ]);
   const ownArchive =
     archive && String(moment?.author) === userId && scope.settings.archive;
@@ -190,7 +207,7 @@ async function visibleFilter(
         author: { $in: authors.map((value) => id(value)) },
         excluded: { $ne: id(scope.userId) },
         $or: [
-          { audience: "matches" },
+          { audience: { $in: ["matches", "all"] } },
           { audience: "close_circle", allowed: id(scope.userId) },
         ],
       },
@@ -205,11 +222,36 @@ async function visibleFilter(
             )
             .map((u) => id(u)),
         },
-        audience: "discover",
+        audience: { $in: ["discover", "all"] },
         excluded: { $ne: id(scope.userId) },
       },
     ],
   };
+}
+/** First real profile photo id for each user, so lists can show avatars. */
+export async function photoIdsFor(userIds: string[]) {
+  const [profiles, photos] = await Promise.all([
+    Profile.find({ user: { $in: userIds } })
+      .select("user photos")
+      .lean(),
+    ProfilePhoto.find({ owner: { $in: userIds } })
+      .select("owner")
+      .lean(),
+  ]);
+  const out = new Map<string, string | null>();
+  for (const userId of userIds)
+    out.set(
+      userId,
+      profiles
+        .find((p) => String(p.user) === userId)
+        ?.photos.find((p) =>
+          photos.some(
+            (photo) =>
+              String(photo._id) === p && String(photo.owner) === userId,
+          ),
+        ) ?? null,
+    );
+  return out;
 }
 async function cards(userId: string, moments: Moment[]) {
   const authorIds = [...new Set(moments.map((m) => String(m.author)))];
@@ -263,6 +305,13 @@ async function cards(userId: string, moments: Moment[]) {
     reaction:
       reactions.find((r) => String(r.moment) === String(m._id))?.emoji ?? null,
     mediaPath: m.type === "photo" ? `/social/moments/${m._id}/media` : null,
+    mediaPaths:
+      m.type === "photo"
+        ? Array.from(
+            { length: Math.max(1, m.mediaCount ?? 1) },
+            (_, i) => `/social/moments/${m._id}/media/${i}`,
+          )
+        : [],
   }));
 }
 async function notify(
@@ -373,6 +422,28 @@ async function checkCategory(category: string, userId: string) {
   )
     throw fail(400, "Choose an available plan category.");
 }
+/** Moments from the last 24 hours that `viewerId` is currently allowed to see. */
+export async function recentMomentsFor(viewerId: string, authorId: string) {
+  const rows = await SocialMoment.find({
+    author: authorId,
+    status: "active",
+    publishedAt: { $gte: new Date(Date.now() - 86400000) },
+    expiresAt: { $gt: new Date() },
+  })
+    .sort({ publishedAt: -1 })
+    .limit(6)
+    .lean();
+  const allowed: Moment[] = [];
+  for (const row of rows) {
+    try {
+      await authorizedMoment(viewerId, String(row._id));
+      allowed.push(row);
+    } catch {
+      /* Not in this moment's audience. */
+    }
+  }
+  return cards(viewerId, allowed);
+}
 export async function cleanupSocial(now = new Date()) {
   await SocialMoment.updateMany(
     { status: "active", expiresAt: { $lte: now } },
@@ -414,7 +485,8 @@ export async function cleanupSocial(now = new Date()) {
       (await Report.exists({ moment: moment._id }))
     )
       continue;
-    if (moment.media) await removeMomentPhoto(moment.media);
+    for (const asset of [moment.media, ...(moment.extraMedia ?? [])])
+      if (asset) await removeMomentPhoto(asset);
     await Promise.all([
       MomentReaction.deleteMany({ moment: moment._id }),
       MomentView.deleteMany({ moment: moment._id }),
@@ -560,9 +632,28 @@ export function socialRouter() {
       ].filter((author) => !query.author || author === query.author);
       // Load at request time to avoid initializing activities/social through each other.
       const { socialPlanCards } = await import("./activities.js");
-      const [moments, plans] = await Promise.all([
+      const sponsoredEvents =
+        config.EXPERIENCES_REDEMPTION_ENABLED &&
+        config.RESTAURANT_PARTNERS_ENABLED &&
+        !query.author
+          ? await ExperienceEvent.find({
+              active: true,
+              reviewStatus: "PUBLISHED",
+              sponsored: true,
+              endsAt: { $gt: new Date() },
+              socialPublicationId: query.before
+                ? { $lt: id(query.before) }
+                : { $exists: true },
+            })
+              .select("+savedBy")
+              .sort({ socialPublicationId: -1 })
+              .limit(query.limit + 1)
+              .lean()
+          : [];
+      const [moments, plans, sponsored] = await Promise.all([
         cards(req.userId!, rows),
         socialPlanCards(req.userId!, authors, query.before, query.limit + 1),
+        experienceEventCards(req.userId!, sponsoredEvents),
       ]);
       const mixed = [
         ...moments.map((moment) => ({
@@ -571,6 +662,14 @@ export function socialRouter() {
           moment,
         })),
         ...plans.map((plan) => ({ kind: "plan" as const, id: plan._id, plan })),
+        ...sponsored.map((event) => ({
+          kind: "sponsored" as const,
+          id: String(
+            sponsoredEvents.find((row) => String(row._id) === event.id)!
+              .socialPublicationId,
+          ),
+          event,
+        })),
       ].sort((a, b) => b.id.localeCompare(a.id));
       const more = mixed.length > query.limit;
       mixed.splice(query.limit);
@@ -666,11 +765,11 @@ export function socialRouter() {
       storage: multer.memoryStorage(),
       limits: {
         fileSize: 8 * 1024 * 1024,
-        files: 1,
+        files: 6,
         fields: 1,
         fieldSize: 12000,
       },
-    }).single("photo"),
+    }).array("photo", 6),
     async (req: AuthedRequest, res) => {
       let raw = req.body;
       if (req.is("multipart/form-data")) {
@@ -730,26 +829,44 @@ export function socialRouter() {
         throw fail(400, "Choose at least one match for Close Circle.");
       if (b.type !== "photo" && !b.text)
         throw fail(400, "Add something to your Moment.");
-      if ((b.type === "photo") !== !!req.file)
+      const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if ((b.type === "photo") !== !!files.length)
         throw fail(400, "Select a photo for a photo Moment.");
       if (b.category) await checkCategory(b.category, req.userId!);
-      let media: string | undefined;
-      if (req.file) {
+      const stored: string[] = [];
+      if (files.length) {
         if (
-          !["image/jpeg", "image/png", "image/webp"].includes(req.file.mimetype)
+          config.IMAGE_MODERATION_ENABLED &&
+          req.get("X-Image-Moderation-Consent") !== "yes"
         )
-          throw fail(400, "Choose a JPEG, PNG or WebP image.");
-        let bytes: Buffer;
-        try {
-          bytes = await compressPhoto(req.file.buffer);
-        } catch {
           throw fail(
             400,
-            "This photo could not be processed. Choose another image.",
+            "Please update Along and agree to the photo safety check before uploading.",
           );
+        try {
+          for (const file of files) {
+            if (
+              !["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)
+            )
+              throw fail(400, "Choose JPEG, PNG or WebP images.");
+            let bytes: Buffer;
+            try {
+              bytes = await compressPhoto(file.buffer, MAX_MOMENT_PHOTO_BYTES);
+            } catch {
+              throw fail(
+                400,
+                "A photo could not be processed. Choose another image.",
+              );
+            }
+            await moderateImage(file.buffer, bytes);
+            stored.push(await storeMomentPhoto(bytes, req.userId!));
+          }
+        } catch (error) {
+          for (const asset of stored) await removeMomentPhoto(asset);
+          throw error;
         }
-        media = await storeMomentPhoto(bytes, req.userId!);
       }
+      const [media, ...extraMedia] = stored;
       const publishedAt = new Date();
       let moment;
       try {
@@ -760,11 +877,13 @@ export function socialRouter() {
           allowReshare: b.allowReshare ?? scope.settings.allowReshare,
           author: req.userId,
           media,
+          extraMedia,
+          mediaCount: stored.length || undefined,
           publishedAt,
           expiresAt: new Date(+publishedAt + 86400000),
         });
       } catch (error) {
-        if (media) await removeMomentPhoto(media);
+        for (const asset of stored) await removeMomentPhoto(asset);
         throw error;
       }
       // Notifications contain references only; every read checks current eligibility.
@@ -786,11 +905,16 @@ export function socialRouter() {
     const { moment } = await authorizedMoment(req.userId!, req.params.id);
     res.json({ data: (await cards(req.userId!, [moment]))[0] });
   });
-  router.get("/moments/:id/media", async (req: AuthedRequest, res) => {
+  const sendMomentMedia = async (req: AuthedRequest, res: Response) => {
     const { moment } = await authorizedMoment(req.userId!, req.params.id, true);
-    if (!moment.media) throw fail(404, "Photo unavailable.");
-    res.type("image/jpeg").send(await readMomentPhoto(moment.media));
-  });
+    const index = Number(req.params.index ?? 0);
+    const asset = [moment.media, ...(moment.extraMedia ?? [])][index];
+    if (!Number.isInteger(index) || !asset)
+      throw fail(404, "Photo unavailable.");
+    res.type("image/jpeg").send(await readMomentPhoto(asset));
+  };
+  router.get("/moments/:id/media", sendMomentMedia);
+  router.get("/moments/:id/media/:index", sendMomentMedia);
   router.delete("/moments/:id", mutate, async (req: AuthedRequest, res) => {
     const moment = await SocialMoment.findOne({
       _id: id(req.params.id),
@@ -871,10 +995,12 @@ export function socialRouter() {
     const users = await User.find({ _id: { $in: views.map((v) => v.user) } })
       .select("name")
       .lean();
+    const faces = await photoIdsFor(views.map((v) => String(v.user)));
     res.json({
       data: views.map((v) => ({
         id: String(v.user),
         name: users.find((u) => String(u._id) === String(v.user))?.name,
+        photoId: faces.get(String(v.user)) ?? null,
         viewedAt: v.createdAt,
       })),
     });
@@ -924,11 +1050,50 @@ export function socialRouter() {
     })
       .select("name")
       .lean();
+    const faces = await photoIdsFor(reactions.map((r) => String(r.user)));
     res.json({
       data: reactions.map((r) => ({
         id: String(r.user),
         name: users.find((u) => String(u._id) === String(r.user))?.name,
+        photoId: faces.get(String(r.user)) ?? null,
         emoji: r.emoji,
+      })),
+    });
+  });
+  router.get("/moments/:id/plan-requests", async (req: AuthedRequest, res) => {
+    const { moment, scope } = await authorizedMoment(
+      req.userId!,
+      req.params.id,
+      true,
+    );
+    if (String(moment.author) !== req.userId)
+      throw fail(404, "Plan requests unavailable.");
+    const invites = await PlanInvitation.find({
+      moment: moment._id,
+      recipient: req.userId,
+      proposer: { $in: scope.connections },
+    })
+      .sort({ _id: -1 })
+      .limit(50)
+      .lean();
+    const ids = [...new Set(invites.map((i) => String(i.proposer)))];
+    const [users, faces] = await Promise.all([
+      User.find({ _id: { $in: ids } })
+        .select("name")
+        .lean(),
+      photoIdsFor(ids),
+    ]);
+    res.json({
+      data: invites.map((i) => ({
+        id: String(i._id),
+        memberId: String(i.proposer),
+        name:
+          users.find((u) => String(u._id) === String(i.proposer))?.name ??
+          "Your match",
+        photoId: faces.get(String(i.proposer)) ?? null,
+        title: i.title,
+        startsAt: i.startsAt,
+        status: i.status,
       })),
     });
   });
@@ -1048,6 +1213,7 @@ export function socialRouter() {
     "/moments/:id/make-plan",
     mutate,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const b = proposal.parse(req.body);
       const { moment } = await authorizedMoment(req.userId!, req.params.id);
       await socialConversation(req.userId!, String(moment.author));
@@ -1132,6 +1298,8 @@ export function socialRouter() {
       if (b.action === "changes" && !b.proposal)
         throw fail(400, "Add your suggested plan details.");
       if (b.action !== "decline") {
+        await requireVerifiedIdentity(req.userId!);
+        await requireVerifiedIdentity(String(invite.proposer));
         if (new Date(b.proposal?.startsAt ?? invite.startsAt) <= new Date())
           throw fail(400, "Choose a future time.");
         await checkCategory(
@@ -1248,7 +1416,9 @@ export function socialRouter() {
         !scope.connections.includes(String(n.actor)) &&
         (!n.moment ||
           visibleMoments.find((m) => String(m._id) === String(n.moment))
-            ?.audience !== "discover")
+            ?.audience === "matches" ||
+          visibleMoments.find((m) => String(m._id) === String(n.moment))
+            ?.audience === "close_circle")
       )
         continue;
       items.push({
@@ -1268,7 +1438,13 @@ export function socialRouter() {
         createdAt: n.createdAt,
       });
     }
-    res.json({ data: items });
+    const faces = await photoIdsFor([...new Set(items.map((i) => i.actor.id))]);
+    res.json({
+      data: items.map((i) => ({
+        ...i,
+        actor: { ...i.actor, photoId: faces.get(i.actor.id) ?? null },
+      })),
+    });
   });
   router.post("/notifications/:id/read", async (req: AuthedRequest, res) => {
     await SocialNotification.updateOne(

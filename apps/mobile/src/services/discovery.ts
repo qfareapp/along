@@ -7,6 +7,7 @@ export type MemberCard = {
   name: string;
   age: number;
   identityVerified: boolean;
+  photoMatched?: boolean;
   occupation: string;
   city: string;
   bio: string;
@@ -24,6 +25,7 @@ export type MemberCard = {
   firstPlanIntent?: string | null;
   details?: Record<string, string>;
   memberSince?: string | null;
+  recent?: import("../components/RecentActivity").RecentItem[];
   plans?: {
     _id: string;
     title: string;

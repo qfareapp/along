@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Chip, Empty, Field, Header, Notice, Screen, card, text } from "../components/ui";
 import type { IconName } from "./data";
 import { api, demoMode } from "../services/api";
+import { useManualRefresh } from "../services/manualRefresh";
 import { colors as c } from "../theme";
 import { useMatchCelebration } from "../store/useMatchCelebration";
 import {
@@ -455,6 +456,7 @@ function InboxCard({ item, busy, act }: { item: VibeInboxItem; busy: string | nu
   </View>;
 }
 function VibeInbox({ onSetup }: { onSetup: () => void }) {
+  const manualRefresh = useManualRefresh();
   const inbox = useVibeInbox(true), client = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState("");
   async function act(id: string, accept?: boolean) {
@@ -487,7 +489,7 @@ function VibeInbox({ onSetup }: { onSetup: () => void }) {
         {waiting.length > 0 && rest.length > 0 && <Text style={st.section}>Recent</Text>}
         {rest.map(item => <InboxCard key={item.id} item={item} busy={busy} act={(id, accept) => void act(id, accept)} />)}
       </>}
-    <Button variant="outline" icon="refresh" loading={inbox.isRefetching} onPress={() => void inbox.refetch()}>Refresh results</Button>
+    <Button variant="outline" icon="refresh" loading={manualRefresh.refreshing} onPress={() => manualRefresh.run(() => inbox.refetch())}>Refresh results</Button>
   </View>;
 }
 const st = StyleSheet.create({

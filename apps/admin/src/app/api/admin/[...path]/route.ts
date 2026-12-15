@@ -25,7 +25,7 @@ async function proxy(
         headers,
         body: ["GET", "HEAD"].includes(request.method)
           ? undefined
-          : await request.text(),
+          : Buffer.from(await request.arrayBuffer()),
         cache: "no-store",
         redirect: "manual",
         signal: AbortSignal.timeout(15000),
@@ -33,7 +33,8 @@ async function proxy(
     );
     if (
       upstream.status !== 204 &&
-      !upstream.headers.get("content-type")?.includes("application/json")
+      !upstream.headers.get("content-type")?.includes("application/json") &&
+      !(request.method === "GET" && /^(sponsored-experiences\/[a-f\d]{24}\/media\/[a-f\d]{24}|experiences\/banner\/image)$/i.test(path.join("/")) && upstream.headers.get("content-type")?.startsWith("image/"))
     )
       return NextResponse.json(
         {

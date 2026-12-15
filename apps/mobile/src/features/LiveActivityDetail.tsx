@@ -483,10 +483,116 @@ export default function LiveActivityDetail() {
           </Section>
         )}
 
+        {!!plan.members?.length && (
+          <Section label={`Who's going (${plan.members.length})`}>
+            <View style={[card, { borderRadius: 22, paddingHorizontal: 12 }]}>
+              {plan.members.map((member, index) => (
+                <Pressable
+                  key={member.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    member.own ? "You" : `View ${member.name}'s profile`
+                  }
+                  disabled={member.own}
+                  onPress={() =>
+                    router.push(`/person?id=${member.id}&planId=${plan._id}`)
+                  }
+                  style={({ pressed }) => [
+                    {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      paddingVertical: 11,
+                      borderTopWidth: index ? 1 : 0,
+                      borderColor: c.line,
+                    },
+                    pressed && { opacity: 0.8 },
+                  ]}
+                >
+                  <MemberPhoto
+                    id={member.photoId ?? undefined}
+                    style={{ width: 46, height: 46, borderRadius: 16 }}
+                  />
+                  <View
+                    style={{
+                      flex: 1,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[text.label, { fontSize: 15, flexShrink: 1 }]}
+                    >
+                      {member.own ? "You" : member.name}
+                    </Text>
+                    {member.verified && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        color="#1597F5"
+                        size={16}
+                      />
+                    )}
+                  </View>
+                  {!member.own && (
+                    <>
+                      <Text
+                        style={{
+                          color: c.teal,
+                          fontSize: 12,
+                          fontWeight: "700",
+                        }}
+                      >
+                        View profile
+                      </Text>
+                      <Ionicons
+                        name="chevron-forward"
+                        size={18}
+                        color={c.muted}
+                      />
+                    </>
+                  )}
+                </Pressable>
+              ))}
+            </View>
+          </Section>
+        )}
+
         {plan.activityType === "group" &&
           (plan.isOwner || plan.interestStatus === "accepted") && (
             <PlanGroupEntry plan={plan} />
           )}
+
+        {!plan.privatePlan && (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Read the plan terms and conditions"
+            onPress={() => router.push("/policies?section=plan-terms")}
+            style={({ pressed }) => [
+              card,
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 12,
+                padding: 14,
+                borderRadius: 20,
+                opacity: pressed ? 0.8 : 1,
+              },
+            ]}
+          >
+            <IconTile icon="document-text-outline" />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[text.label, { fontSize: 15 }]}>
+                Plan terms &amp; conditions
+              </Text>
+              <Text style={[text.muted, { fontSize: 12, lineHeight: 16 }]}>
+                Applies to every plan created by members. Read before you meet.
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={c.muted} />
+          </Pressable>
+        )}
 
         {plan.isOwner && !plan.privatePlan && (
           <Section label="Manage plan">

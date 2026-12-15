@@ -5,6 +5,7 @@ import { AppState } from "react-native";
 import { api, ApiError, clearSession, demoMode, isSigningOut } from "./api";
 import { useAlong } from "../store/useAlong";
 import type { Completion } from "./onboarding";
+import { useOutboxSync } from "./outbox";
 export type Account = {
   completion?: Completion;
   user: {
@@ -13,6 +14,7 @@ export type Account = {
     email?: string;
     emailVerified?: boolean;
     identityVerified: boolean;
+    photoMatched?: boolean;
     status: string;
     restrictions?: { posting: boolean; messaging: boolean };
     age?: number | null;
@@ -36,6 +38,7 @@ export function useCurrentAccount() {
 export function AccountSync() {
   const account = useCurrentAccount();
   const client = useQueryClient();
+  useOutboxSync(account.data?.user._id, client);
   useEffect(() => {
     if (
       !isSigningOut() &&

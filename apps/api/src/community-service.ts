@@ -42,8 +42,8 @@ export async function communityPlanFilter(userId: string, includePast = false) {
       : {
           ownerState: "live",
           $or: [
-            { startsAt: { $gte: new Date() } },
             { endsAt: { $gt: new Date() } },
+            { endsAt: null, startsAt: { $gt: new Date() } },
           ],
         }),
     $and: [await planAudienceVisibility(userId)],
@@ -309,6 +309,8 @@ export async function sendCommunityMessage(
   id: unknown,
   input: { text: string; clientId: string; replyTo?: string },
 ) {
+  const { requireVerifiedIdentity } = await import("./identity-required.js");
+  await requireVerifiedIdentity(userId);
   const owner = await User.findById(userId).select("restrictions");
   if (owner?.restrictions?.messaging)
     throw fail(403, "Messaging is restricted. Contact support to appeal.");

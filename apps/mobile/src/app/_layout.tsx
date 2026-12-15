@@ -7,6 +7,8 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { colors } from "../theme";
 import { AccountSync } from "../services/account";
 import { MatchCelebration } from "../components/MatchCelebration";
+import { VerifyPrompt } from "../components/VerifyPrompt";
+import { PhotoSafetyPrompt } from "../components/PhotoSafetyPrompt";
 import { APP_MAX_WIDTH } from "../components/layout";
 import ScreenProtection from "../components/ScreenProtection";
 import { PushNotifications } from "../services/pushNotifications";
@@ -65,6 +67,8 @@ export default function RootLayout() {
                 />
               </Stack>
               <MatchCelebration />
+              <VerifyPrompt />
+              <PhotoSafetyPrompt />
             </View>
           </View>
         </SafeAreaProvider>

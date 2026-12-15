@@ -31,6 +31,7 @@ before(
         passwordHash: "fixture",
         birthDate: "1998-01-01",
         emailVerified: false,
+        identityVerified: true,
       });
       await eligibleProfile(user._id);
       const access = (await tokens(String(user._id))).accessToken;

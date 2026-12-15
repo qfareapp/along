@@ -2,9 +2,11 @@ import { Image } from "react-native";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 
 export const MAX_PHOTO_BYTES = 100_000;
+/** Moments carry up to six photos, so each may be a little larger. */
+export const MAX_MOMENT_PHOTO_BYTES = 200_000;
 
 /** Check actual encoded bytes: JPEG quality alone cannot guarantee a file size. */
-export async function compressPhoto(uri: string) {
+export async function compressPhoto(uri: string, maxBytes = MAX_PHOTO_BYTES) {
   const size = await new Promise<{ width: number; height: number }>(
     (resolve, reject) =>
       Image.getSize(uri, (width, height) => resolve({ width, height }), reject),
@@ -32,7 +34,7 @@ export async function compressPhoto(uri: string) {
             ? 1
             : 0;
         const bytes = Math.floor((image.base64.length * 3) / 4) - padding;
-        if (bytes > 0 && bytes < MAX_PHOTO_BYTES)
+        if (bytes > 0 && bytes < maxBytes)
           return {
             uri: image.uri,
             size: bytes,
@@ -45,6 +47,6 @@ export async function compressPhoto(uri: string) {
     }
   }
   throw new Error(
-    "This photo could not be compressed under 100 KB. Choose another photo.",
+    `This photo could not be compressed under ${Math.round(maxBytes / 1000)} KB. Choose another photo.`,
   );
 }

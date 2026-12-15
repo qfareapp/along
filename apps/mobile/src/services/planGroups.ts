@@ -5,9 +5,11 @@ import { useEventGroupLive } from "./communities";
 import type { ChatAttachment } from "./chat";
 export type GroupMode = "everyone" | "organiser_only";
 export type GroupMessage = {
+  clientId?: string | null;
   attachment?: ChatAttachment | null;
   pinned?: boolean;
   deleted?: boolean;
+  readByCount?: number;
   reply?: { name: string; text: string } | null;
   reactions?: { emoji: string; count: number; own: boolean }[];
   id: string;
@@ -50,12 +52,12 @@ export function usePlanGroups(poll = false) {
   });
 }
 export function usePlanGroupThread(id: string, active: boolean) {
-  useEventGroupLive(id, active);
+  const connected = useEventGroupLive(id, active);
   return useQuery({
     queryKey: ["plan-group", id],
     enabled: !demoMode && !!id && active,
     queryFn: () => api<PlanGroupThread>(`/plan-groups/${id}`),
     retry: false,
-    refetchInterval: 4000,
+    refetchInterval: connected ? 30000 : 4000,
   });
 }

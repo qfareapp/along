@@ -308,8 +308,10 @@ function planWhen(startsAt: string) {
 }
 export const PeoplePlanCard = memo(function PeoplePlanCard({
   plan,
+  bleed = false,
 }: {
   plan: PlanRecord;
+  bleed?: boolean;
 }) {
   const save = useSavePlan();
   const [busy, setBusy] = useState(false),
@@ -320,8 +322,10 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
   // Plans happening today or tomorrow stand out from the rest.
   const soon = /^(Today|Tomorrow)/.test(when);
   const topic = categoryFilters[plan.category];
+  // The count includes the organiser, who is already shown at the top.
+  const others = Math.max(0, (plan.joinedCount ?? 0) - 1);
   return (
-    <View style={{ flex: 1, marginBottom: 16 }}>
+    <View style={{ flex: 1, marginBottom: bleed ? 0 : 16 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`View ${plan.title} by ${plan.creator.name}`}
@@ -330,14 +334,12 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
         style={({ pressed }) => [
           card,
           s.plan,
+          bleed && s.planBleed,
           pressed && { transform: [{ scale: 0.99 }], opacity: 0.9 },
         ]}
       >
         <View style={s.head}>
-          <MemberPhoto
-            id={plan.creator.photoId ?? undefined}
-            style={s.photo}
-          />
+          <MemberPhoto id={plan.creator.photoId ?? undefined} style={s.photo} />
           <View style={s.who}>
             <View style={s.nameRow}>
               <Text numberOfLines={1} style={s.name}>
@@ -415,6 +417,30 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
             </View>
           )}
         </View>
+        {group && (
+          <View style={s.joined}>
+            {!!plan.joinedPhotos?.length && (
+              <View style={{ flexDirection: "row" }}>
+                {plan.joinedPhotos.map((photo, index) => (
+                  <MemberPhoto
+                    key={photo}
+                    id={photo}
+                    resizeMode="cover"
+                    style={[
+                      s.face,
+                      { marginLeft: index === 0 ? 0 : -10, zIndex: 3 - index },
+                    ]}
+                  />
+                ))}
+              </View>
+            )}
+            <Text numberOfLines={1} style={s.joinedText}>
+              {others > 0
+                ? `${others} ${others === 1 ? "person" : "people"} joined`
+                : "Be the first to join"}
+            </Text>
+          </View>
+        )}
         <View style={s.footer}>
           <View style={s.statusRow}>
             <View style={[s.dot, { backgroundColor: status.color }]} />
@@ -558,6 +584,14 @@ const s = StyleSheet.create({
     borderColor: c.line,
   },
   plan: { flex: 1, padding: 16, borderRadius: 22 },
+  planBleed: {
+    paddingHorizontal: 14,
+    borderRadius: 0,
+    borderLeftWidth: 0,
+    borderRightWidth: 0,
+    shadowOpacity: 0,
+    elevation: 0,
+  },
   head: { flexDirection: "row", alignItems: "center", gap: 12 },
   photo: { width: 54, height: 54, borderRadius: 18 },
   who: { flex: 1, minWidth: 0, gap: 3 },
@@ -613,6 +647,22 @@ const s = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: c.line,
   },
+  joined: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 14,
+  },
+  face: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 2,
+    borderColor: "#FFFDF9",
+    backgroundColor: c.soft,
+    overflow: "hidden",
+  },
+  joinedText: { flexShrink: 1, fontSize: 13, color: c.charcoal },
   statusRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 7 },
   dot: { width: 8, height: 8, borderRadius: 4 },
   arrow: {

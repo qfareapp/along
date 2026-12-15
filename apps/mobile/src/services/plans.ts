@@ -42,6 +42,17 @@ export type PlanRecord = {
   activityType: "one_on_one" | "group";
   capacity: number | null;
   placesLeft: number | null;
+  /** Public group plans: accepted members and their main photos. */
+  joinedCount?: number;
+  joinedPhotos?: string[];
+  /** Plan detail only: everyone who has joined, for opening their profiles. */
+  members?: {
+    id: string;
+    name: string;
+    photoId: string | null;
+    verified: boolean;
+    own: boolean;
+  }[];
   availability: "open" | "full";
   expired?: boolean;
   ownerState?: "live" | "paused" | "successful" | "closed" | "expired";

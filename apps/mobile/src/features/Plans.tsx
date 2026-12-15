@@ -44,6 +44,7 @@ import {
 import { categories as previewCategories, assets, type Plan } from "./data";
 import { useAlong } from "../store/useAlong";
 import { colors as c } from "../theme";
+import { isVisiblePlan, useVisibilityClock } from "../services/eventVisibility";
 import { useAppLayout } from "../components/layout";
 export type RemotePlan = PlanRecord;
 const dateFilters = [
@@ -78,6 +79,7 @@ export function mapPlan(p: RemotePlan): Plan {
 }
 export default function Plans() {
   const layout = useAppLayout();
+  const now = useVisibilityClock();
   useLegacyPlanSaves();
   const completion = useCompletion();
   const params = useLocalSearchParams<{ saved?: string; category?: string }>();
@@ -146,7 +148,9 @@ export default function Plans() {
         ).length,
       }))
     : (categories.data ?? []);
-  const plans = feed.data?.pages.flatMap((page) => page.items) ?? [];
+  const plans = (feed.data?.pages.flatMap((page) => page.items) ?? []).filter(
+    (plan) => isVisiblePlan(plan, now),
+  );
   const category = values.find((cat) => cat.slug === selected);
   const total = feed.data?.pages[0]?.total ?? 0;
   // Paused or past plans of your own are managed on the category page.
@@ -163,7 +167,7 @@ export default function Plans() {
         numColumns={layout.planColumns}
         columnWrapperStyle={layout.planColumns > 1 ? { gap: 16 } : undefined}
         keyExtractor={(plan) => plan._id}
-        contentContainerStyle={{ padding: layout.padding, paddingBottom: 32 }}
+        contentContainerStyle={{ padding: layout.padding, paddingBottom: 96 }}
         keyboardShouldPersistTaps="handled"
         refreshing={refreshing}
         onRefresh={() => {
@@ -188,7 +192,7 @@ export default function Plans() {
               title="Explore Plans"
               subtitle={completion.data?.profile.city ?? "Your neighbourhood"}
               right={
-                <View style={{ flexDirection: "row" }}>
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
                   <NotificationBell />
                   <IconButton
                     icon="bookmark-outline"
@@ -198,49 +202,52 @@ export default function Plans() {
                 </View>
               }
             />
-            <LinearGradient
-              colors={["#1A6065", c.tealDark]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={s.hero}
-            >
-              <View style={[s.heroBlob, { top: -40, right: -30 }]} />
-              <View
-                style={[
-                  s.heroBlob,
-                  {
-                    bottom: -55,
-                    right: 60,
-                    width: 110,
-                    height: 110,
-                    backgroundColor: "rgba(244,119,104,0.35)",
-                  },
-                ]}
-              />
-              <Text style={s.heroEyebrow}>EXPLORE PLANS</Text>
-              <Text style={s.heroTitle}>
-                A little plan.{"\n"}A lovely possibility.
-              </Text>
-              <Text style={s.heroBody}>
-                Find your kind of thing. Meet your kind of people.
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Start a plan"
-                onPress={() => router.push("/create")}
-                style={({ pressed }) => [
-                  s.heroCta,
-                  pressed && { opacity: 0.85 },
-                ]}
+            {process.env.EXPO_PUBLIC_EXPERIENCES_ENABLED === "true" && (
+              <LinearGradient
+                colors={["#1A6065", c.tealDark]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={s.hero}
               >
-                <Ionicons name="add" size={16} color={c.white} />
-                <Text
-                  style={{ color: c.white, fontWeight: "700", fontSize: 13 }}
-                >
-                  Start a plan
+                <View style={[s.heroBlob, { top: -40, right: -30 }]} />
+                <View
+                  style={[
+                    s.heroBlob,
+                    {
+                      bottom: -55,
+                      right: 60,
+                      width: 110,
+                      height: 110,
+                      backgroundColor: "rgba(244,119,104,0.35)",
+                    },
+                  ]}
+                />
+                <Text style={s.heroEyebrow}>EXPERIENCES</Text>
+                <Text style={s.heroTitle}>
+                  Plans worth{"\n"}dressing up for.
                 </Text>
-              </Pressable>
-            </LinearGradient>
+                <Text style={s.heroBody}>
+                  Travel, sports, dining and more. New experiences are coming
+                  soon.
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Explore experiences"
+                  onPress={() => router.push("/experiences")}
+                  style={({ pressed }) => [
+                    s.heroCta,
+                    pressed && { opacity: 0.85 },
+                  ]}
+                >
+                  <Text
+                    style={{ color: c.white, fontWeight: "700", fontSize: 13 }}
+                  >
+                    Explore experiences
+                  </Text>
+                  <Ionicons name="arrow-forward" size={15} color={c.white} />
+                </Pressable>
+              </LinearGradient>
+            )}
             <PlanSearch
               value={search}
               onChangeText={setSearch}
@@ -406,6 +413,19 @@ export default function Plans() {
           </>
         }
       />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Make a plan"
+        onPress={() => router.push("/create")}
+        style={({ pressed }) => [
+          s.startFab,
+          { right: layout.padding },
+          pressed && { transform: [{ scale: 0.96 }] },
+        ]}
+      >
+        <Ionicons name="add" size={24} color={c.white} />
+        <Text style={s.startFabText}>Make a plan</Text>
+      </Pressable>
     </Screen>
   );
 }
@@ -418,6 +438,7 @@ export function PlanListing({
   saved?: boolean;
 }) {
   const layout = useAppLayout();
+  const now = useVisibilityClock();
   const categories = usePlanCategories();
   const completion = useCompletion();
   const [search, setSearch] = useState("");
@@ -438,7 +459,10 @@ export function PlanListing({
     saved: String(saved),
     owner: String(mine),
   });
-  const data = feed.data?.pages.flatMap((page) => page.items) ?? [];
+  const allPlans = feed.data?.pages.flatMap((page) => page.items) ?? [];
+  const data = mine
+    ? allPlans
+    : allPlans.filter((plan) => isVisiblePlan(plan, now));
   const cat = categories.data?.find((cat) => cat.slug === category);
   const [refreshing, setRefreshing] = useState(false);
   const chips = [
@@ -682,6 +706,24 @@ const s = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: c.coral,
   },
+  startFab: {
+    position: "absolute",
+    bottom: 22,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 54,
+    paddingLeft: 16,
+    paddingRight: 20,
+    borderRadius: 27,
+    backgroundColor: c.coral,
+    shadowColor: "#BD5048",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  startFabText: { color: c.white, fontWeight: "800", fontSize: 15 },
   filters: { gap: 12, padding: 16, marginBottom: 14 },
   filtersHead: {
     flexDirection: "row",

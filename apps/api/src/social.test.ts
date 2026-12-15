@@ -97,6 +97,7 @@ beforeEach(async () => {
       name: who,
       email: `${who}@example.test`,
       birthDate: "1997-01-01",
+      identityVerified: true,
       passwordHash: "fixture",
     });
     users[who] = String(user._id);
@@ -970,6 +971,14 @@ test("private media is normalized and revoked on unmatch; videos and malformed p
   assert.ok(media.body.length < 100_000);
   assert.equal(media.headers["cache-control"], "private, no-store");
   assert.equal((await sharp(media.body).metadata()).exif, undefined);
+  await Block.create({ user: users.alice, target: users.bob });
+  assert.equal((await get("bob", `moments/${moment}/media`)).status, 404);
+  await Block.deleteMany({});
+  assert.equal((await get("bob", `moments/${moment}/media`)).status, 200);
+  const originalExpiry = (await SocialMoment.findById(moment))!.expiresAt;
+  await SocialMoment.updateOne({ _id: moment }, { expiresAt: new Date(Date.now() - 1000) });
+  assert.equal((await get("bob", `moments/${moment}/media`)).status, 404);
+  await SocialMoment.updateOne({ _id: moment }, { expiresAt: originalExpiry });
   assert.equal(
     (await SocialMoment.findById(moment).select("+media"))!.media?.startsWith(
       "local:",
@@ -1126,6 +1135,7 @@ test("notifications and muting honor current privacy settings", async () => {
 });
 test("admin content access is report-scoped, permission-checked and audited; removal revokes access", async () => {
   const moment = await publish();
+  assert.equal((await write("outsider", `moments/${moment}/report`, { reason: "An unrelated user cannot report private content." })).status, 404);
   await write("bob", `moments/${moment}/report`, {
     reason: "This Moment contains prohibited content.",
   });

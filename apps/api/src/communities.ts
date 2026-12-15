@@ -4,6 +4,7 @@ import { z } from "zod";
 import { rateLimit } from "express-rate-limit";
 import { authenticate, type AuthedRequest } from "./auth.js";
 import { requireReady, fail, vibeCategories } from "./onboarding.js";
+import { requireVerifiedIdentity } from "./identity-required.js";
 import { Activity, ActivityInterest, Profile, Report, User } from "./models.js";
 import {
   Community,
@@ -332,6 +333,7 @@ export function communitiesRouter() {
     "/:id/messages/:messageId/react",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const { community, member } = await communityAccess(
         req.userId!,
         req.params.id,
@@ -415,6 +417,7 @@ export function communitiesRouter() {
     "/:id/messages/:messageId/pin",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const { community, moderator } = await communityAccess(
         req.userId!,
         req.params.id,
@@ -446,6 +449,7 @@ export function communitiesRouter() {
     "/:id/members/:userId/moderate",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const input = z
         .object({
           action: z.enum(["mute", "unmute", "suspend", "ban", "restore"]),
@@ -544,6 +548,7 @@ export function communitiesRouter() {
     "/:id/reports/:reportId/resolve",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const { reason } = z
         .object({ reason: z.string().trim().min(10).max(1500) })
         .parse(req.body);
@@ -581,6 +586,7 @@ export function communitiesRouter() {
     "/:id/plans/:planId/remove",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const { reason } = z
         .object({ reason: z.string().trim().min(10).max(1500) })
         .parse(req.body);
@@ -720,6 +726,7 @@ export function communitiesRouter() {
     "/:id/plans/:planId/participants/:userId/approve",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const activity = await Activity.findOne({
         _id: communityId(req.params.planId),
         community: communityId(req.params.id),

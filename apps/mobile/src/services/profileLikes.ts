@@ -4,7 +4,7 @@ import { useCompletion } from "./onboarding";
 
 export type ProfileLikeNotification = {
   id: string;
-  member: { id: string; name: string };
+  member: { id: string; name: string; photoId?: string | null };
   createdAt: string;
   readAt: string | null;
 };

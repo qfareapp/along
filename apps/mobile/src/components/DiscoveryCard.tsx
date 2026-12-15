@@ -38,6 +38,25 @@ type MemberPhotoProps = {
   /** Reports the loaded photo's width / height so callers can size to it. */
   onAspectRatio?: (ratio: number) => void;
 };
+/** Encode once per cached photo rather than repeating the native conversion on every mount. */
+export async function loadMemberPhoto(id: string, signal: AbortSignal, path?: string): Promise<Blob | string> {
+  const blob = await apiPhoto(id, signal, path);
+  if (Platform.OS === "web") return blob;
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const abort = () => reader.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    reader.onload = () => {
+      signal.removeEventListener("abort", abort);
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Photo could not be decoded."));
+    };
+    reader.onerror = () => { signal.removeEventListener("abort", abort); reject(new Error("Photo could not be decoded.")); };
+    reader.onabort = () => { signal.removeEventListener("abort", abort); reject(new Error("Photo request cancelled.")); };
+    if (signal.aborted) { signal.removeEventListener("abort", abort); reject(new Error("Photo request cancelled.")); return; }
+    reader.readAsDataURL(blob);
+  });
+}
 export function MemberPhoto(props: MemberPhotoProps) {
   return <PrivateMemberPhoto key={props.path ?? props.id} {...props} />;
 }
@@ -54,7 +73,7 @@ function PrivateMemberPhoto({
   const photo = useQuery({
     queryKey: ["member-photo", path ?? id, attempt],
     enabled: !!(id || path),
-    queryFn: ({ signal }) => apiPhoto(id ?? "", signal, path),
+    queryFn: ({ signal }) => loadMemberPhoto(id ?? "", signal, path),
     staleTime: 300000,
     gcTime: 300000,
     retry: false,
@@ -63,37 +82,26 @@ function PrivateMemberPhoto({
     if (!photo.data) return;
     let cancelled = false;
     let objectUrl: string | undefined;
-    let reader: FileReader | undefined;
-    const blob = photo.data;
-    if (Platform.OS === "web") {
-      objectUrl = URL.createObjectURL(blob);
-      const uri = objectUrl;
-      void Promise.resolve().then(() => {
-        if (!cancelled) setSource({ uri });
-      });
+    if (typeof photo.data === "string") {
+      const uri = photo.data;
+      void Promise.resolve().then(() => { if (!cancelled) setSource({ uri }); });
     } else {
-      reader = new FileReader();
-      reader.onload = () => {
-        if (!cancelled && typeof reader?.result === "string")
-          setSource({ uri: reader.result });
-      };
-      reader.onerror = () => {
-        if (!cancelled) setFailed(true);
-      };
-      reader.readAsDataURL(blob);
+      objectUrl = URL.createObjectURL(photo.data);
+      const uri = objectUrl;
+      void Promise.resolve().then(() => { if (!cancelled) setSource({ uri }); });
     }
     return () => {
       cancelled = true;
-      reader?.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [photo.data]);
+  const displaySource = typeof photo.data === "string" ? { uri: photo.data } : source;
   return (
     <View style={[style, { backgroundColor: c.peach, overflow: "hidden" }]}>
-      {source && !failed ? (
+      {displaySource && !failed ? (
         <Image
           accessibilityLabel="Member profile photo"
-          source={source}
+          source={displaySource}
           resizeMode={resizeMode}
           testID="member-photo"
           onError={() => setFailed(true)}

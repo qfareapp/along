@@ -1,3 +1,5 @@
+import { websitePolicies } from "./website-policies.js";
+
 export const supportEmail = "connect@stayalong.in";
 export const policyVersion = "2026-11-24";
 export const policies = {
@@ -59,8 +61,12 @@ export const policies = {
         body: "We process your name, email, password hash and date of birth to manage your account, check adult eligibility and protect access. Depending on the features you use, we process profile photos, bio, gender, occupation, interests, dating preferences, optional personal details, verification status, Vibe Check questions and answers, swipes, connections, plans and participation. Your full birth date and password hash are not public profile fields.",
       },
       {
+        title: "Optional photo matching",
+        body: "If you choose photo matching and consent, we send your selfie and main profile photo to Amazon Web Services Rekognition in the Mumbai region to compare faces. Along does not retain the selfie after the comparison; it retains which main profile photo was matched. A match is not identity verification or a liveness check. A photo match is removed when your main photo changes or a photo is deleted. You can choose not to use this feature.",
+      },
+      {
         title: "Messages, photos and activity",
-        body: "We process chat text, selected images/files, Moments, reactions, game invitations and answers, notification activity and safety reports to provide those features. Content is visible to the audience you select or people authorised for that conversation or plan. Reports and feedback are available to authorised administrators. Do not put sensitive information in public content.",
+        body: "We process chat text, selected images/files, Moments, reactions, game invitations and answers, notification activity and safety reports to provide those features. When image moderation is enabled, profile photos and social Moment images are sent to Amazon Web Services Rekognition in Mumbai for safety checks before publication. Chat attachments are not sent for this check. Content is visible to the audience you select or people authorised for that conversation or plan. Reports and feedback are available to authorised administrators. Do not put sensitive information in public content.",
       },
       {
         title: "Location and Airport Mode",
@@ -145,4 +151,56 @@ export const policies = {
       },
     ],
   },
+  "plan-terms": {
+    title: "Plan Terms & Conditions",
+    sections: [
+      {
+        title: "How plans work",
+        body: "A plan is an invitation created by a member of Along. Along provides the space for members to find each other and arrange to meet; it does not organise, host, supervise or attend plans. The member who creates a plan is the organiser and is responsible for it. These terms apply to every plan created by a member, in addition to the Terms & Community Guidelines.",
+      },
+      {
+        title: "Who can take part",
+        body: "Plans are for adults aged 18 and over. Take part only if you are comfortable with the people, place, time and activity described. Joining a plan, being accepted or being listed as going does not mean Along has verified anyone, and it never implies romantic or physical consent.",
+      },
+      {
+        title: "Organiser responsibilities",
+        body: "Organisers must describe the plan honestly, including the date, time, place, activity, group size and any cost. Do not organise anything unlawful, unsafe or misleading, and do not use a plan to advertise, sell, recruit or collect money or personal details. Organisers may accept, decline or remove people, and may change, pause, close or cancel a plan. Please give people as much notice as you can when plans change.",
+      },
+      {
+        title: "Joining, changing and cancelling",
+        body: "Some plans need the organiser's approval before you are accepted. You can withdraw your request or leave a plan at any time, and we ask that you do so as early as possible. Plans can be full, expire or be closed without notice. Along does not guarantee that a plan will go ahead or that anyone will attend.",
+      },
+      {
+        title: "Costs and payments",
+        body: "Any cost, share of a bill or tip is agreed directly between members. Along does not collect, hold or refund money for member plans and is not a party to any arrangement between members. Do not send money to someone you have not met, and report anyone who pressures you to pay in advance. Offers or discounts from restaurant partners are governed by their own conditions shown with the offer.",
+      },
+      {
+        title: "Who can see you",
+        body: "When you join a public group plan, other members who can view the plan may see your name, main photo and verification badge, and may open your profile from the plan page. Do not join a plan if you are not comfortable with that. Blocking someone hides you from each other.",
+      },
+      {
+        title: "Meet safely",
+        body: "Meet in a public place, arrange your own transport and tell someone you trust where you are going. Do not share your home address, financial details or daily routes. You are responsible for your own safety, belongings and conduct. Leave if you feel uncomfortable, and in an emergency contact local emergency services; Along is not an emergency service.",
+      },
+      {
+        title: "Conduct",
+        body: "Treat everyone with respect. Harassment, discrimination, unwanted contact, intimidation, pressure to drink or take drugs, and any unlawful behaviour are not allowed at or around a plan. Respect the rules of the venue and the people you meet.",
+      },
+      {
+        title: "Reports and enforcement",
+        body:
+          "Report a plan or a member from the plan page or from Safety Centre. Along may review reports, remove plans or content, and restrict or suspend accounts that break these terms. Contact " +
+          supportEmail +
+          " to ask about an action or to appeal it.",
+      },
+      {
+        title: "Responsibility",
+        body: "Plans are arranged between members. To the extent allowed by law, Along is not responsible for what members do or say, for the condition or safety of any venue, or for loss, injury or damage arising from a plan, and does not endorse any plan or member. Nothing here limits rights you have under law that cannot be excluded.",
+      },
+    ],
+  },
 };
+
+// The website is the source for these shared legal pages. Keep the separate
+// in-app deletion and plan terms, including the public deletion form.
+Object.assign(policies, websitePolicies);

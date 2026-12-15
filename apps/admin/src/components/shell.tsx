@@ -22,6 +22,7 @@ import {
   HeartHandshake,
   Gamepad2,
   Mail,
+  Store,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import type { Session } from "@/lib/types";
@@ -45,6 +46,7 @@ const navigation = [
   ["Along Play", "/along-play", Gamepad2, "settings.manage"],
   ["Airport Mode", "/airports", CalendarDays, "settings.manage"],
   ["Communities", "/communities", Users, "settings.manage"],
+  ["Restaurant partners", "/restaurant-partners", Store, "admins.manage"],
   ["Admin roles", "/admin-roles", Users, "admins.manage"],
   ["Audit trail", "/audit-logs", ScrollText, "audit.read"],
   ["System health", "/system-health", SlidersHorizontal, "system.read"],

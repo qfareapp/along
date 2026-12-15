@@ -42,7 +42,7 @@ const jobSchema = new Schema(
     device: ref("PushDevice"),
     kind: {
       type: String,
-      enum: ["message", "group", "notice", "community", "community_notice"],
+      enum: ["message", "group", "notice", "community", "community_notice", "experience"],
       required: true,
     },
     target: Schema.Types.ObjectId,
@@ -70,7 +70,7 @@ export async function enqueuePush(
     key: string;
     user: string;
     actor: string;
-    kind?: "message" | "group" | "notice" | "community" | "community_notice";
+    kind?: "message" | "group" | "notice" | "community" | "community_notice" | "experience";
     target?: string;
     message?: string;
   },
@@ -193,6 +193,12 @@ async function payloadFor(job: Job) {
     return null;
   const recipientId = String(job.user);
   const base = { to: device.token, sound: "default", ttl: 86400 };
+  if (job.kind === "experience") {
+    const { ExperienceBooking, ExperienceEvent } = await import("./experience-models.js");
+    const booking=await ExperienceBooking.findOne({_id:job.target,status:"confirmed",confirmedMembers:job.user}).select("event").lean();
+    if(!booking || (booking.event && !(await ExperienceEvent.exists({_id:booking.event,active:true,reviewStatus:"PUBLISHED",attendees:job.user}))))return null;
+    return {...base,title:"Along Experiences",body:"You have an experience update.",channelId:"updates",priority:"default",data:{kind:"experience",recipientId}};
+  }
   if (job.kind === "community_notice") {
     const { communityAccess } = await import("./community-service.js");
     let access;

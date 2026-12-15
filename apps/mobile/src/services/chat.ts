@@ -1,7 +1,10 @@
 import { compressPhoto } from "./compressPhoto";
-import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
-import { Platform } from "react-native";
-import { api, apiBaseUrl, demoMode } from "./api";
+import { useQuery, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { io } from "socket.io-client";
+import { AppState, Platform } from "react-native";
+import { api, apiBaseUrl, demoMode, getAccessToken } from "./api";
 import { useCompletion } from "./onboarding";
 import { usePlanGroups, type GroupMessage } from "./planGroups";
 
@@ -19,6 +22,7 @@ export type ChatAttachment = {
   path: string;
 };
 export type ChatMessage = {
+  clientId?: string | null;
   deleted?: boolean;
   replyToId?: string | null;
   gameInvitationId?: string | null;
@@ -30,6 +34,7 @@ export type ChatMessage = {
   text: string;
   own: boolean;
   createdAt: string;
+  deliveredAt?: string | null;
   readAt: string | null;
 };
 export type ConversationSummary = {
@@ -58,14 +63,24 @@ export function useConversations() {
     queryKey: ["conversations"],
     enabled: !demoMode && !!completion.data?.activated,
     initialPageParam: "",
-    queryFn: ({ pageParam }) =>
-      api<{
+    queryFn: async ({ pageParam }) => {
+      const page = await api<{
         items: ConversationSummary[];
         nextCursor: string | null;
         totalUnread: number;
       }>(
         `/conversations/inbox${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ""}`,
-      ),
+      );
+      // Download unread messages to the recipient app, then acknowledge only
+      // the messages it received. Errors are retried on a later inbox sync.
+      void Promise.allSettled(page.items.filter((row) => row.unread > 0).map(async (row) => {
+        const messages = await api<ChatMessage[]>(`/conversations/${row.id}/pending-delivery`);
+        if (messages.length) await api(`/conversations/${row.id}/delivered`, {
+          method: "POST", body: JSON.stringify({ messageIds: messages.map((message) => message.id) }),
+        });
+      }));
+      return page;
+    },
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     retry: false,
     refetchInterval: 10000,
@@ -93,12 +108,47 @@ export function useUnreadCount() {
   );
 }
 export function useThread(id?: string) {
+  const client = useQueryClient();
+  const [connected, setConnected] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [appState, setAppState] = useState(AppState.currentState);
+  useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
+  useEffect(() => { const subscription = AppState.addEventListener("change", setAppState); return () => subscription.remove(); }, []);
+  const active = focused && appState === "active";
+  useEffect(() => {
+    if (!active || !id || !apiBaseUrl || demoMode) return;
+    const socket = io(`${apiBaseUrl.replace(/\/api\/v1\/?$/, "")}/communities`, {
+      autoConnect: false,
+      transports: ["websocket"],
+      auth: async (callback) => callback({ token: await getAccessToken() }),
+    });
+    const refresh = () => {
+      void client.invalidateQueries({ queryKey: ["conversation", id] });
+      void client.invalidateQueries({ queryKey: ["conversations"] });
+    };
+    socket.on("connect", () => {
+      setConnected(false);
+      socket.emit("chat:subscribe", { conversationId: id }, (result: {ok?:boolean}) => {
+        if (result?.ok) { setConnected(true); refresh(); }
+      });
+    });
+    socket.on("chat:changed", refresh);
+    socket.on("chat:access-revoked", () => {
+      setConnected(false);
+      client.removeQueries({ queryKey: ["conversation", id] });
+      socket.disconnect();
+    });
+    socket.on("disconnect", () => setConnected(false));
+    socket.on("connect_error", () => setConnected(false));
+    socket.connect();
+    return () => { socket.disconnect(); };
+  }, [active, client, id]);
   return useQuery({
     queryKey: ["conversation", id],
-    enabled: !demoMode && !!id,
+    enabled: !demoMode && !!id && active,
     queryFn: () => api<ConversationThread>(`/conversations/${id}`),
     retry: false,
-    refetchInterval: 4000,
+    refetchInterval: connected ? 30000 : 4000,
   });
 }
 export const sendChatMessage = (id: string, text: string, clientId?: string, replyTo?: string) =>

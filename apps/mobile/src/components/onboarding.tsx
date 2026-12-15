@@ -269,6 +269,8 @@ export async function uploadPhoto(
   _mime: string,
   progress: (value: number) => void,
 ): Promise<string> {
+  const { confirmImageModeration } = await import("../services/imageModerationConsent");
+  if (!(await confirmImageModeration())) throw new Error("Photo upload cancelled.");
   // Validate/refresh the existing session before a potentially slow upload.
   await api("/profile/completion");
   const token = await getAccessToken();
@@ -302,6 +304,7 @@ export async function uploadPhoto(
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${apiBaseUrl}/profile/photos`);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("X-Image-Moderation-Consent", "yes");
     // Let the networking implementation set the multipart boundary.
     xhr.timeout = 45000;
     xhr.upload.onprogress = (e) => {

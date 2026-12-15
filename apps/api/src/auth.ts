@@ -161,7 +161,8 @@ export async function authenticate(
   }
   try {
     const user = await requestMember(req);
-    if (!user) throw new Error();
+    const staffPaths = req.baseUrl === "/api/v1/experience-redemptions" && ((req.method === "GET" && /^\/staff\/(?:access|bookings|requests(?:\/[a-f\d]{24})?)$/i.test(req.path)) || (req.method === "POST" && /^(?:\/staff\/coupon-lookup|\/bookings\/[a-f\d]{24}\/confirm|\/coupons\/[a-f\d]{24}\/start|\/[a-f\d]{24}\/fallback\/[a-f\d]{24}\/pin|\/[a-f\d]{24}\/complete)$/i.test(req.path)));
+    if (!user || (user.businessOnly && !req.baseUrl.startsWith("/api/v1/business") && !staffPaths)) throw new Error();
     if (!user.lastActiveAt || Date.now() - user.lastActiveAt.getTime() > 60000)
       await User.updateOne({ _id: user._id }, { lastActiveAt: new Date() });
     req.userId = String(user._id);

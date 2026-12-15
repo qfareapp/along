@@ -104,6 +104,7 @@ before(
         name: `Push Member ${index}`,
         email: `push-${index}@example.test`,
         birthDate: "1997-01-01",
+        identityVerified: true,
         passwordHash: "fixture",
       });
       ids.push(String(user._id));
@@ -442,4 +443,18 @@ test("rolled-back business transactions never publish a notification", async () 
     /abort fixture/,
   );
   assert.equal(await PushJob.countDocuments(), 0);
+});
+
+test("experience updates only notify confirmed booking members and contain no private details", async () => {
+  const {ExperienceBooking}=await import("./experience-models.js");
+  await register();
+  const activity=await Activity.create({creator:ids[0],type:"together",activityType:"group",title:"Private restaurant",description:"Dinner",category:"coffee",zone:"Kolkata",startsAt:new Date(Date.now()+3600000)});
+  const booking=await ExperienceBooking.create({activity:activity._id,branchId:new mongoose.Types.ObjectId(),confirmedMembers:[ids[1]],startsAt:new Date(Date.now()+3600000),endsAt:new Date(Date.now()+7200000),terms:{}});
+  await enqueuePush({key:`experience-test:${booking._id}`,user:ids[1],actor:ids[0],kind:"experience",target:String(booking._id)});
+  await processPushJobs(transport());
+  assert.deepEqual(sent[0][0].data,{kind:"experience",recipientId:ids[1]});
+  assert.equal(sent[0][0].body,"You have an experience update.");
+  await ExperienceBooking.updateOne({_id:booking._id},{$set:{status:"cancelled"}});
+  await enqueuePush({key:`experience-test-cancelled:${booking._id}`,user:ids[1],actor:ids[0],kind:"experience",target:String(booking._id)});
+  sent.length=0;await processPushJobs(transport());assert.equal(sent.length,0);
 });

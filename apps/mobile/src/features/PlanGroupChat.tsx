@@ -1,3 +1,5 @@
+import { useCurrentAccount } from "../services/account";
+import { useOutbox } from "../services/outbox";
 import React, {
   useCallback,
   useEffect,
@@ -205,6 +207,8 @@ export function PlanGroupList() {
 
 export default function PlanGroupChat() {
   const { id = "" } = useLocalSearchParams<{ id: string }>();
+  const account = useCurrentAccount();
+  const outbox = useOutbox("group", id, account.data?.user._id);
   const [focused, setFocused] = useState(false);
   const [appState, setAppState] = useState(AppState.currentState);
   useFocusEffect(
@@ -221,6 +225,8 @@ export default function PlanGroupChat() {
   const query = usePlanGroupThread(id, active);
   const client = useQueryClient();
   const [draft, setDraft] = useState("");
+  const [sendingText, setSendingText] = useState("");
+  const [pendingClientId, setPendingClientId] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<GroupMessage | null>(null);
   const [selectedMessage, setSelectedMessage] = useState<GroupMessage | null>(null);
   const [sending, setSending] = useState(false),
@@ -294,6 +300,7 @@ export default function PlanGroupChat() {
     if (!data?.canSend || (!body && !file) || sending) return;
     setSending(true);
     setError("");
+    if (!file) setSendingText(body);
     // Reuse the same id when retrying unchanged content, so it posts only once.
     if (
       !submission.current ||
@@ -308,20 +315,29 @@ export default function PlanGroupChat() {
         clientId: newChatSubmissionId(),
       };
     const { clientId, replyTo: replyId } = submission.current;
+    if (!file) setPendingClientId(clientId);
     try {
-      if (file)
-        await sendGroupAttachment(id, file, body, clientId, replyId);
-      else
-        await api<GroupMessage>(`/plan-groups/${id}/messages`, {
-          method: "POST",
-          body: JSON.stringify({ text: body, clientId, replyTo: replyId }),
-        });
+      if (!file && Platform.OS !== "web") {
+        await outbox.enqueue({id:clientId,kind:"group",target:id,text:body,replyTo:replyId});
+        setDraft((current) => current.trim() === body ? "" : current); submission.current=null; setReplyTo(null); atBottom.current=true;
+        return;
+      }
+      const sent = file
+        ? await sendGroupAttachment(id, file, body, clientId, replyId)
+        : await api<GroupMessage>(`/plan-groups/${id}/messages`, {
+            method: "POST",
+            body: JSON.stringify({ text: body, clientId, replyTo: replyId }),
+          });
+      client.setQueryData<PlanGroupThread>(["plan-group", id], (current) =>
+        current && !current.messages.some((message) => message.id === sent.id)
+          ? { ...current, messages: [...current.messages, sent], lastSequence: Math.max(current.lastSequence, sent.sequence) }
+          : current,
+      );
       setDraft((current) => (current.trim() === body ? "" : current));
       picker.setPending((current) => (current === file ? null : current));
       submission.current = null;
       setReplyTo(null);
       atBottom.current = true;
-      await query.refetch();
       void client.invalidateQueries({ queryKey: ["plan-groups"] });
     } catch (e) {
       setError(
@@ -331,6 +347,8 @@ export default function PlanGroupChat() {
       );
       void query.refetch();
     } finally {
+      setSendingText("");
+      setPendingClientId(null);
       setSending(false);
     }
   }
@@ -764,6 +782,9 @@ export default function PlanGroupChat() {
                     ]}
                   >
                     {formatChatTime(message.createdAt)}
+                    {message.own && message.kind === "message" && !message.deleted
+                      ? message.readByCount ? ` · Read by ${message.readByCount}` : " · Sent"
+                      : ""}
                   </Text>
                   {!!message.reactions?.length && (
                     <Text style={text.muted}>
@@ -789,8 +810,11 @@ export default function PlanGroupChat() {
                 </View>
               ),
             )}
+            {!!sendingText && !outbox.items.some((item) => item.id === pendingClientId) && !messages.some((item) => item.clientId && item.clientId === pendingClientId) && <View style={{maxWidth:"88%",alignSelf:"flex-end",gap:4}}><View style={{padding:14,borderRadius:18,borderBottomRightRadius:4,backgroundColor:c.coralBright}}><Text style={[text.body,{color:c.white}]}>{sendingText}</Text></View><Text style={[text.muted,{fontSize:10,alignSelf:"flex-end"}]}>Sending…</Text></View>}
+            {outbox.items.filter((item) => !messages.some((message) => message.clientId === item.id)).map((item) => <View key={item.id} style={{maxWidth:"88%",alignSelf:"flex-end",gap:4}}><View style={{padding:14,borderRadius:18,borderBottomRightRadius:4,backgroundColor:c.coralBright}}><Text style={[text.body,{color:c.white}]}>{item.text}</Text></View><Text style={[text.muted,{fontSize:10,alignSelf:"flex-end"}]}>{item.status === "failed" ? "Could not send" : "Waiting to send"}</Text>{item.status === "failed" && <View style={{flexDirection:"row",gap:12,justifyContent:"flex-end"}}><Pressable onPress={()=>void outbox.retry(item.id)}><Text style={text.label}>Retry</Text></Pressable><Pressable onPress={()=>void outbox.discard(item.id)}><Text style={text.label}>Remove</Text></Pressable></View>}</View>)}
           </ScrollView>
         </ChatBackground>
+        {outbox.error ? <View style={{ paddingHorizontal: 16 }}><Notice>Could not load queued messages. Check device storage and retry.</Notice></View> : null}
         {!!error && (
           <View style={{ paddingHorizontal: 16 }}>
             <Notice>{error}</Notice>

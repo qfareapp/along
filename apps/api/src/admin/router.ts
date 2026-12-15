@@ -1,4 +1,10 @@
 import crypto from "node:crypto";
+import { Community } from "../community-models.js";
+import { RestaurantPartner } from "../restaurant-partner-models.js";
+import { preparePartnerInvitation, sendPartnerInvitation } from "../restaurant-partner-invitation.js";
+import multer from "multer";
+import { compressPhoto, compressBanner } from "../compress-photo.js";
+import { storePhoto, deleteCloudinaryPhoto, readCloudinaryPhoto } from "../photos.js";
 import { runtimeStatus } from "../runtime-status.js";
 import { emailConfigured } from "../email.js";
 import { ClientDiagnostic, requestMetrics } from "../observability.js";
@@ -51,6 +57,8 @@ import { playAdminRouter } from "./play.js";
 import { airportAdminRouter } from "./airports.js";
 import { communityAdminRouter } from "./communities.js";
 import { config } from "../config.js";
+import { ExperienceBanner, ExperienceBranch, ExperienceBranchStaff, ExperienceOffer, ExperienceEvent, ExperienceMedia, ExperienceEventSubmission } from "../experience-models.js";
+import { termsSchema as experienceTerms } from "../experience-redemption-service.js";
 import {
   ensureEnvironmentAdmin,
   matchesEnvironmentCredentials,
@@ -312,6 +320,213 @@ export function adminRouter() {
     },
   );
   router.use(adminAuth);
+  router.get("/restaurant-partners", permit("admins.manage"), async (_req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Restaurant partners are not enabled.");
+    const rows = await RestaurantPartner.find().select("name email city status profileStatus invitationSentAt createdAt").sort({ createdAt: -1 }).limit(100).lean();
+    res.json({ data: rows });
+  });
+  router.post("/restaurant-partners", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Restaurant partners are not enabled.");
+    const body = z.object({ name: z.string().trim().min(2).max(120), email: z.string().trim().email().max(254).transform((v) => v.toLowerCase()), contactPerson: z.string().trim().max(120).default(""), contactNumber: z.string().trim().max(40).default(""), city: z.string().trim().max(120).default(""), reference: z.string().trim().max(120).default(""), notes: z.string().trim().max(2000).default(""), reason: reasonInput }).strict().parse(req.body);
+    if (await User.exists({ email: body.email, adminRole: { $ne: null } })) throw fail(409, "That email belongs to an administrator and cannot be assigned to a restaurant.");
+    if (await RestaurantPartner.exists({ email: body.email })) throw fail(409, "That email is already assigned to a restaurant.");
+    const invitation = preparePartnerInvitation(), partnerId = new mongoose.Types.ObjectId();
+    await atomic(req, "restaurant.created", "RestaurantPartner", String(partnerId), body.reason, async (session) => {
+      await RestaurantPartner.create([{ _id: partnerId, name: body.name, email: body.email, contactPerson: body.contactPerson, contactNumber: body.contactNumber, city: body.city, reference: body.reference, notes: body.notes, invitationHash: invitation.hash, invitationExpiresAt: invitation.expiresAt }], { session });
+    });
+    const delivered = await sendPartnerInvitation(body.email, body.name, invitation.url);
+    if (delivered) await RestaurantPartner.updateOne({ _id: partnerId, invitationHash: invitation.hash, status: "INVITED" }, { $set: { invitationSentAt: new Date() } });
+    res.status(201).json({ data: { id: String(partnerId), status: "INVITED", invitationDelivered: delivered } });
+  });
+  router.post("/restaurant-partners/:partnerId/invite", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Restaurant partners are not enabled.");
+    const partnerId = id(req.params.partnerId), body = z.object({ reason: reasonInput }).strict().parse(req.body), invitation = preparePartnerInvitation();
+    const partner = await atomic(req, "restaurant.invitation_renewed", "RestaurantPartner", partnerId, body.reason, async (session) => {
+      const row = await RestaurantPartner.findOneAndUpdate({ _id: partnerId, status: "INVITED" }, { $set: { invitationHash: invitation.hash, invitationExpiresAt: invitation.expiresAt }, $unset: { invitationSentAt: 1 } }, { new: true, session });
+      if (!row) throw fail(404, "Invitation unavailable.");
+      return row;
+    });
+    const delivered = await sendPartnerInvitation(partner.email, partner.name, invitation.url);
+    if (delivered) await RestaurantPartner.updateOne({ _id: partnerId, invitationHash: invitation.hash, status: "INVITED" }, { $set: { invitationSentAt: new Date() } });
+    res.json({ data: { invitationDelivered: delivered } });
+  });
+  router.get("/restaurant-partners/:partnerId/profile", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const partnerId = id(req.params.partnerId), partner = await RestaurantPartner.findById(partnerId).select("name email description cuisine city website contactNumber status profileStatus").lean();
+    if (!partner) throw fail(404, "Restaurant unavailable.");
+    const branches = await ExperienceBranch.find({ restaurantId: partnerId }).select("name address city latitude longitude verified active").lean();
+    res.json({ data: { partner, branches } });
+  });
+  router.post("/restaurant-partners/:partnerId/verify-profile", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const partnerId = id(req.params.partnerId), body = z.object({ reason: reasonInput }).strict().parse(req.body);
+    await atomic(req, "restaurant.profile_verified", "RestaurantPartner", partnerId, body.reason, async (session) => {
+      const partner = await RestaurantPartner.findOneAndUpdate({ _id: partnerId, status: "ACTIVE", profileStatus: "SUBMITTED" }, { $set: { profileStatus: "VERIFIED" } }, { new: true, session });
+      if (!partner || !(await ExperienceBranch.exists({ restaurantId: partnerId, active: true }).session(session))) throw fail(409, "Submitted profile or branch unavailable.");
+      await ExperienceBranch.updateMany({ restaurantId: partnerId, active: true }, { $set: { verified: true } }, { session });
+      return partner;
+    });
+    res.status(204).end();
+  });
+  router.get("/sponsored-experiences/review-queue", permit("admins.manage"), async (_req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const events = await ExperienceEvent.find({ reviewStatus: "SUBMITTED", active: false, restaurantId: { $exists: true } }).select("title description shortDescription experienceType cuisine tags highlights offerNotes restaurantId branchId startsAt endsAt capacity locationLabel discountLabel offerTerms mediaIds submissionVersion reviewStatus").sort({ updatedAt: 1 }).limit(100).lean();
+    const partners = await RestaurantPartner.find({ _id: { $in: events.map((event) => event.restaurantId) } }).select("name profileStatus status").lean();
+    const byId = new Map(partners.map((partner) => [String(partner._id), partner]));
+    res.json({ data: events.map((event) => ({ ...event, restaurant: byId.get(String(event.restaurantId)) ?? null })) });
+  });
+  router.get("/sponsored-experiences/:eventId/submissions", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const eventId = id(req.params.eventId);
+    const rows = await ExperienceEventSubmission.find({ event: eventId }).select("version snapshot submittedBy createdAt").sort({ version: -1 }).lean();
+    res.json({ data: rows });
+  });
+  router.get("/sponsored-experiences/:eventId/media/:mediaId", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const event = await ExperienceEvent.findOne({ _id: id(req.params.eventId), reviewStatus: "SUBMITTED", active: false, mediaIds: id(req.params.mediaId) }).select("branchId").lean();
+    const media = event && await ExperienceMedia.findOne({ _id: id(req.params.mediaId), branchId: event.branchId }).select("+bytes +cloudinaryPublicId").lean();
+    const bytes = media && (media.cloudinaryPublicId ? await readCloudinaryPhoto(media.cloudinaryPublicId) : media.bytes);
+    if (!bytes) throw fail(404, "Image unavailable.");
+    res.set("Cache-Control", "private, no-store").type("image/jpeg").send(bytes);
+  });
+  router.post("/sponsored-experiences/:eventId/approve-publish", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED || !config.EXPERIENCES_REDEMPTION_ENABLED || !config.RESTAURANT_PUBLICATION_ENABLED) throw fail(404, "Restaurant event publication is not enabled.");
+    const eventId = id(req.params.eventId);
+    const body = z.object({ reason: reasonInput, submissionVersion: z.number().int().min(1), communityId: z.string().regex(/^[a-f\d]{24}$/i) }).strict().parse(req.body);
+    await atomic(req, "experience.approved_published", "ExperienceEvent", eventId, body.reason, async (session) => {
+      const event = await ExperienceEvent.findOne({ _id: eventId, reviewStatus: "SUBMITTED", active: false, submissionVersion: body.submissionVersion, startsAt: { $gt: new Date() }, restaurantId: { $exists: true } }).session(session);
+      if (!event) throw fail(409, "Submission is no longer available. Refresh the review queue.");
+      const partner = await RestaurantPartner.exists({ _id: event.restaurantId, status: "ACTIVE", profileStatus: "VERIFIED" }).session(session);
+      const branch = await ExperienceBranch.exists({ _id: event.branchId, restaurantId: event.restaurantId, active: true, verified: true }).session(session);
+      const group = await Community.exists({ _id: body.communityId, status: "active", visibility: "public" }).session(session);
+      const submission = await ExperienceEventSubmission.exists({ event: event._id, restaurant: event.restaurantId, version: body.submissionVersion }).session(session);
+      if (!partner || !branch || !group || !submission) throw fail(409, "Verified restaurant, active branch, submitted version or public group is unavailable.");
+      experienceTerms.parse(event.offerTerms);
+      await ExperienceOffer.create([{ event: event._id, branchId: event.branchId, title: event.title, terms: event.offerTerms, active: true }], { session });
+      event.reviewStatus = "PUBLISHED"; event.active = true; event.sponsored = true;
+      event.approvedSubmissionVersion = body.submissionVersion; event.socialPublicationId = new mongoose.Types.ObjectId(); event.communityIds = [new mongoose.Types.ObjectId(body.communityId)]; event.reviewNote = "";
+      await event.save({ session }); return event;
+    });
+    res.status(204).end();
+  });
+  router.post("/sponsored-experiences/:eventId/request-changes", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const eventId = id(req.params.eventId), body = z.object({ reason: reasonInput }).strict().parse(req.body);
+    await atomic(req, "experience.changes_requested", "ExperienceEvent", eventId, body.reason, async (session) => {
+      const event = await ExperienceEvent.findOneAndUpdate({ _id: eventId, reviewStatus: "SUBMITTED", active: false, restaurantId: { $exists: true } }, { $set: { reviewStatus: "CHANGES_REQUIRED", reviewNote: body.reason } }, { new: true, session });
+      if (!event) throw fail(409, "Submitted event unavailable."); return event;
+    });
+    res.status(204).end();
+  });
+  router.post("/sponsored-experiences/:eventId/reject", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.RESTAURANT_PARTNERS_ENABLED) throw fail(404, "Not available.");
+    const eventId = id(req.params.eventId), body = z.object({ reason: reasonInput }).strict().parse(req.body);
+    await atomic(req, "experience.rejected", "ExperienceEvent", eventId, body.reason, async (session) => {
+      const event = await ExperienceEvent.findOneAndUpdate({ _id: eventId, reviewStatus: "SUBMITTED", active: false, restaurantId: { $exists: true } }, { $set: { reviewStatus: "REJECTED", reviewNote: body.reason } }, { new: true, session });
+      if (!event) throw fail(409, "Submitted event unavailable."); return event;
+    });
+    res.status(204).end();
+  });
+  router.get("/experiences/groups", permit("admins.manage"), async (_req: AdminRequest, res) => {
+    if (!config.EXPERIENCES_REDEMPTION_ENABLED) throw fail(404, "Experiences is not enabled.");
+    const groups = await Community.find({ status: "active", visibility: "public" }).select("name category").sort({ name: 1 }).lean();
+    res.json({ data: groups });
+  });
+  router.get("/experiences/branches", permit("admins.manage"), async (_req: AdminRequest, res) => {
+    if (!config.EXPERIENCES_REDEMPTION_ENABLED) throw fail(404, "Experiences is not enabled.");
+    const branches = await ExperienceBranch.find().select("name latitude longitude active").sort({ createdAt: -1 }).limit(100).lean();
+    const offers = await ExperienceOffer.find({ branchId: { $in: branches.map((branch) => branch._id) } }).select("branchId title terms active").sort({ createdAt: -1 }).lean();
+    const media = await ExperienceMedia.find({ branchId: { $in: branches.map((branch) => branch._id) } }).select("branchId kind").lean();
+    const events = await ExperienceEvent.find({ branchId: { $in: branches.map((branch) => branch._id) } }).select("branchId title description startsAt endsAt capacity attendees active locationLabel sponsored discountLabel groupMin groupMax communityIds").sort({ startsAt: 1 }).limit(500).lean();
+    const assignments = await ExperienceBranchStaff.find({ branchId: { $in: branches.map((branch) => branch._id) }, active: true }).select("branchId user").lean();
+    const users = await User.find({ _id: { $in: assignments.map((assignment) => assignment.user) } }).select("name email").lean();
+    const people = new Map(users.map((user) => [String(user._id), { name: user.name, email: user.email }]));
+    res.json({ data: branches.map((branch) => ({ ...branch, offers: offers.filter((offer) => String(offer.branchId) === String(branch._id)), media: media.filter((item) => String(item.branchId) === String(branch._id)), events: events.filter((event) => String(event.branchId) === String(branch._id)).map((event) => ({ ...event, attendeeCount: event.attendees.length, attendees: undefined })), staff: assignments.filter((assignment) => String(assignment.branchId) === String(branch._id)).map((assignment) => people.get(String(assignment.user))).filter(Boolean) })) });
+  });
+  router.post("/experiences/branches/:branchId/media", permit("admins.manage"), multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 2 } }).single("file"), async (req: AdminRequest, res) => {
+    if (!config.EXPERIENCES_REDEMPTION_ENABLED) throw fail(404, "Not available.");
+    const branchId = id(req.params.branchId), body = z.object({ kind: z.enum(["photo", "menu", "logo"]), reason: reasonInput }).strict().parse(req.body);
+    if (!req.file || !["image/jpeg", "image/png", "image/webp"].includes(req.file.mimetype)) throw fail(400, "Choose a JPEG, PNG or WebP image.");
+    if (!(await ExperienceBranch.exists({ _id: branchId, active: true }))) throw fail(404, "Restaurant unavailable.");
+    if (await ExperienceMedia.countDocuments({ branchId, kind: body.kind }) >= 5) throw fail(400, "A maximum of five images per type is allowed.");
+    let bytes: Buffer; try { bytes = await compressPhoto(req.file.buffer); } catch { throw fail(400, "This image could not be processed."); }
+    const stored = await storePhoto(bytes, `experiences/${branchId}`), mediaId = new mongoose.Types.ObjectId();
+    try {
+      await atomic(req, "experience.media_created", "ExperienceMedia", String(mediaId), body.reason, async (session) => ExperienceMedia.create([{ _id: mediaId, branchId, kind: body.kind, ...stored }], { session }));
+    } catch (error) { if (stored.cloudinaryPublicId) await deleteCloudinaryPhoto(stored.cloudinaryPublicId).catch(() => {}); throw error; }
+    res.status(201).json({ data: { id: String(mediaId), kind: body.kind } });
+  });
+  router.get("/experiences/banner", permit("admins.manage"), async (_req: AdminRequest, res) => {
+    const banner = await ExperienceBanner.findOne({ key: "social" }).select("headline updatedAt").lean();
+    res.json({ data: banner ? { headline: banner.headline, updatedAt: banner.updatedAt } : null });
+  });
+  router.get("/experiences/banner/image", permit("admins.manage"), async (_req: AdminRequest, res) => {
+    const banner = await ExperienceBanner.findOne({ key: "social" }).select("+bytes +cloudinaryPublicId").lean();
+    const bytes = banner?.cloudinaryPublicId ? await readCloudinaryPhoto(banner.cloudinaryPublicId) : banner?.bytes;
+    if (!bytes) throw fail(404, "No banner set.");
+    res.type("image/jpeg").send(bytes);
+  });
+  router.post("/experiences/banner", permit("admins.manage"), multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 3 } }).single("file"), async (req: AdminRequest, res) => {
+    const body = z.object({ headline: z.string().trim().max(80).default(""), reason: reasonInput }).strict().parse(req.body);
+    const existing = await ExperienceBanner.findOne({ key: "social" }).select("+cloudinaryPublicId").lean();
+    if (!req.file && !existing) throw fail(400, "Choose a JPEG, PNG or WebP image.");
+    if (req.file && !["image/jpeg", "image/png", "image/webp"].includes(req.file.mimetype)) throw fail(400, "Choose a JPEG, PNG or WebP image.");
+    let stored: { bytes?: Buffer; cloudinaryPublicId?: string } | undefined;
+    if (req.file) {
+      let bytes: Buffer; try { bytes = await compressBanner(req.file.buffer); } catch { throw fail(400, "This image could not be processed."); }
+      stored = await storePhoto(bytes, "experiences/banner");
+    }
+    try {
+      await atomic(req, "experience.banner_updated", "ExperienceBanner", "social", body.reason, async (session) => ExperienceBanner.updateOne(
+        { key: "social" },
+        { $set: { headline: body.headline, ...(stored ? { bytes: stored.bytes ?? undefined, cloudinaryPublicId: stored.cloudinaryPublicId ?? undefined } : {}) } },
+        { upsert: true, session },
+      ));
+    } catch (error) { if (stored?.cloudinaryPublicId) await deleteCloudinaryPhoto(stored.cloudinaryPublicId).catch(() => {}); throw error; }
+    if (stored && existing?.cloudinaryPublicId) await deleteCloudinaryPhoto(existing.cloudinaryPublicId).catch(() => {});
+    res.json({ data: { updated: true } });
+  });
+  router.post("/experiences/banner/remove", permit("admins.manage"), async (req: AdminRequest, res) => {
+    const body = z.object({ reason: reasonInput }).strict().parse(req.body);
+    const existing = await ExperienceBanner.findOne({ key: "social" }).select("+cloudinaryPublicId").lean();
+    await atomic(req, "experience.banner_removed", "ExperienceBanner", "social", body.reason, async (session) => ExperienceBanner.deleteOne({ key: "social" }, { session }));
+    if (existing?.cloudinaryPublicId) await deleteCloudinaryPhoto(existing.cloudinaryPublicId).catch(() => {});
+    res.json({ data: { removed: true } });
+  });
+  router.post("/experiences/branches", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.EXPERIENCES_REDEMPTION_ENABLED) throw fail(404, "Not available.");
+    const body = z.object({ name: z.string().trim().min(2).max(120), latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180), reason: reasonInput }).strict().parse(req.body);
+    const branchId = new mongoose.Types.ObjectId();
+    const data = await atomic(req, "experience.branch_created", "ExperienceBranch", String(branchId), body.reason, async (session) => {
+      const [branch] = await ExperienceBranch.create([{ _id: branchId, name: body.name, latitude: body.latitude, longitude: body.longitude }], { session });
+      return branch;
+    });
+    res.status(201).json({ data });
+  });
+  router.post("/experiences/branches/:branchId/staff", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.EXPERIENCES_REDEMPTION_ENABLED) throw fail(404, "Not available.");
+    const branchId = id(req.params.branchId), body = z.union([
+      z.object({ userId: z.string().regex(/^[a-f\d]{24}$/i), reason: reasonInput }).strict(),
+      z.object({ email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()), reason: reasonInput }).strict(),
+    ]).parse(req.body);
+    await atomic(req, "experience.staff_assigned", "ExperienceBranch", branchId, body.reason, async (session) => {
+      const user = await User.findOne({ ...( "userId" in body ? { _id: body.userId } : { email: body.email }), status: "active", adminRole: null }).select("_id").session(session);
+      if (!(await ExperienceBranch.exists({ _id: branchId, active: true }).session(session)) || !user) throw fail(404, "Branch or user unavailable. The staff member must already have an active Along account.");
+      return ExperienceBranchStaff.findOneAndUpdate({ branchId, user: user._id }, { $set: { active: true } }, { upsert: true, new: true, session });
+    });
+    res.status(204).end();
+  });
+  router.post("/experiences/branches/:branchId/offers", permit("admins.manage"), async (req: AdminRequest, res) => {
+    if (!config.EXPERIENCES_REDEMPTION_ENABLED) throw fail(404, "Not available.");
+    const branchId = id(req.params.branchId), body = z.object({ title: z.string().trim().min(2).max(120), terms: experienceTerms, reason: reasonInput }).strict().parse(req.body);
+    const offerId = new mongoose.Types.ObjectId();
+    const offer = await atomic(req, "experience.offer_created", "ExperienceOffer", String(offerId), body.reason, async (session) => {
+      if (!(await ExperienceBranch.exists({ _id: branchId, active: true }).session(session))) throw fail(404, "Branch unavailable.");
+      const [created] = await ExperienceOffer.create([{ _id: offerId, branchId, title: body.title, terms: body.terms }], { session });
+      return created;
+    });
+    res.status(201).json({ data: offer });
+  });
   router.use("/social", socialAdminRouter());
   router.use("/games", playAdminRouter());
   router.use("/airports", airportAdminRouter());

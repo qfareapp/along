@@ -65,6 +65,7 @@ beforeEach(async () => {
       name: `QA ${who}`,
       email: `${who}@example.test`,
       birthDate: "1997-01-01",
+      identityVerified: true,
       passwordHash: "fixture",
     });
     ids[who] = String(u._id);

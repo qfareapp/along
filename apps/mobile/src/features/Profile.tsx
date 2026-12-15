@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import * as ImagePicker from "expo-image-picker";
 import {
   Image,
   Pressable,
@@ -6,6 +7,7 @@ import {
   StyleSheet,
   Text,
   View,
+  Platform,
 } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { LinearGradient } from "expo-linear-gradient";
@@ -145,6 +147,27 @@ export function MyProfile() {
   const [bio, setBio] = useState(currentBio);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [matching, setMatching] = useState(false);
+  const [matchConsent, setMatchConsent] = useState(false);
+  const [matchMessage, setMatchMessage] = useState("");
+  async function matchPhoto() {
+    if (!matchConsent || matching) return;
+    setMatching(true); setMatchMessage("");
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) throw new Error("Allow camera access to take a selfie.");
+      const captured = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], cameraType: ImagePicker.CameraType.front, quality: 0.7 });
+      if (captured.canceled) return;
+      const image = captured.assets[0];
+      const body = new FormData();
+      if (Platform.OS === "web") body.append("photo", await (await fetch(image.uri)).blob(), "selfie.jpg");
+      else body.append("photo", { uri: image.uri, name: "selfie.jpg", type: image.mimeType ?? "image/jpeg" } as unknown as Blob);
+      const result = await api<{ matched: boolean }>("/profile/photo-match", { method: "POST", body, headers: { "X-Photo-Match-Consent": "yes" } });
+      setMatchMessage(result.matched ? "Your selfie matched your main photo. You can now create or join plans and participate in groups." : "We could not match the photos. Try clear photos with one face in each.");
+      await client.invalidateQueries({ queryKey: ["current-account"] });
+    } catch (e) { setMatchMessage(e instanceof Error ? e.message : "Photo matching failed."); }
+    finally { setMatching(false); }
+  }
   async function save() {
     if (name.trim().length < 2) {
       setError("Use at least two characters for your name.");
@@ -606,6 +629,13 @@ export function MyProfile() {
               okText="Verified"
               noText="Not verified"
             />
+            <TrustRow icon="camera-outline" label="Photo match" ok={!!user.photoMatched} okText="Matched" noText="Not matched" />
+            {!user.photoMatched && <>
+              <Text style={text.muted}>Match your selfie to your main photo to create or join plans and participate in groups. Your selfie and main photo will be sent to a third-party service for face comparison. The selfie is not stored by Along after processing. This does not verify identity or liveness. See the Privacy Policy for details.</Text>
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: matchConsent }} onPress={() => setMatchConsent(!matchConsent)}><Text style={text.label}>{matchConsent ? "☑" : "☐"} I agree to this photo comparison</Text></Pressable>
+              <Button variant="outline" disabled={!matchConsent || !photoIds.length} loading={matching} onPress={() => void matchPhoto()}>Match my photo</Button>
+            </>}
+            {!!matchMessage && <Text style={text.muted}>{matchMessage}</Text>}
             <TrustRow
               icon="people-outline"
               label="Discovery"

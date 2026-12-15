@@ -2,7 +2,13 @@ import React, { useState, type ReactNode } from "react";
 import { AirportRequests } from "./AirportMode";
 import { AirportNotifications } from "./AirportNotifications";
 import { useAirportNotices } from "../services/airports";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
@@ -29,12 +35,13 @@ import {
 } from "../services/profileLikes";
 import type { IconName } from "./data";
 import { timeAgo } from "./Likes";
+import { MemberPhoto } from "../components/DiscoveryCard";
 
 type ActivityNotification = {
   id: string;
   activityId: string;
   activityTitle: string;
-  member: { id: string; name: string };
+  member: { id: string; name: string; photoId?: string | null };
   createdAt: string;
   readAt: string | null;
   role: "owner" | "applicant";
@@ -45,9 +52,19 @@ type FeedItem =
   | { kind: "profile"; item: ProfileLikeNotification }
   | { kind: "plan"; item: ActivityNotification };
 type Filter = "all" | "profile" | "plan";
-const avatarColors = ["#F47768", "#30786D", "#E2A04A", "#6C7BD0", "#B46AA8", "#174F54"];
+const avatarColors = [
+  "#F47768",
+  "#30786D",
+  "#E2A04A",
+  "#6C7BD0",
+  "#B46AA8",
+  "#174F54",
+];
 const avatarColor = (name: string) =>
-  avatarColors[[...name].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % avatarColors.length];
+  avatarColors[
+    [...name].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) %
+      avatarColors.length
+  ];
 const initials = (name: string) =>
   name
     .split(/\s+/)
@@ -80,8 +97,8 @@ export function NotificationBell() {
     (notifications.data?.filter((n) => !n.readAt).length ?? 0) +
     (social.data?.filter((n) => !n.readAt).length ?? 0) +
     (profileLikes.data?.filter((n) => !n.readAt).length ?? 0) +
-    (vibes.data?.filter(n => !n.readAt).length ?? 0) +
-    (airport.data?.filter(n => !n.readAt).length ?? 0);
+    (vibes.data?.filter((n) => !n.readAt).length ?? 0) +
+    (airport.data?.filter((n) => !n.readAt).length ?? 0);
   return (
     <View>
       <IconButton
@@ -147,6 +164,7 @@ function Shortcut({
 }
 function NotificationCard({
   name,
+  photoId,
   badge,
   accent,
   title,
@@ -155,6 +173,7 @@ function NotificationCard({
   children,
 }: {
   name: string;
+  photoId?: string | null;
   badge: IconName;
   accent: string;
   title: string;
@@ -167,9 +186,13 @@ function NotificationCard({
       <View style={[s.accent, { backgroundColor: accent }]} />
       <View style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}>
         <View>
-          <View style={[s.avatar, { backgroundColor: avatarColor(name) }]}>
-            <Text style={s.avatarText}>{initials(name)}</Text>
-          </View>
+          {photoId ? (
+            <MemberPhoto id={photoId} resizeMode="cover" style={s.avatar} />
+          ) : (
+            <View style={[s.avatar, { backgroundColor: avatarColor(name) }]}>
+              <Text style={s.avatarText}>{initials(name)}</Text>
+            </View>
+          )}
           <View style={[s.typeBadge, { backgroundColor: accent }]}>
             <Ionicons name={badge} size={11} color={c.white} />
           </View>
@@ -274,7 +297,12 @@ export default function ActivityNotifications() {
   const waiting = plans.filter(
     (n) => n.role === "owner" && n.status === "pending",
   ).length;
-  const totalNew = newLikes + newPlans + socialUnread + vibeUnread + (airport.data?.filter(n => !n.readAt).length ?? 0);
+  const totalNew =
+    newLikes +
+    newPlans +
+    socialUnread +
+    vibeUnread +
+    (airport.data?.filter((n) => !n.readAt).length ?? 0);
 
   function renderEntry(entry: FeedItem) {
     if (entry.kind === "profile") {
@@ -283,6 +311,7 @@ export default function ActivityNotifications() {
         <NotificationCard
           key={`profile-${item.id}`}
           name={item.member.name}
+          photoId={item.member.photoId}
           badge="heart"
           accent={c.coralBright}
           title={`${item.member.name} liked your profile`}
@@ -314,6 +343,7 @@ export default function ActivityNotifications() {
       <NotificationCard
         key={item.id}
         name={item.member.name}
+        photoId={item.member.photoId}
         badge={
           applicant
             ? item.status === "accepted"
@@ -322,11 +352,7 @@ export default function ActivityNotifications() {
             : "hand-left"
         }
         accent={
-          item.status === "declined"
-            ? "#B9B1AA"
-            : applicant
-              ? c.green
-              : c.teal
+          item.status === "declined" ? "#B9B1AA" : applicant ? c.green : c.teal
         }
         title={
           applicant
@@ -367,7 +393,11 @@ export default function ActivityNotifications() {
         </Text>
         {item.status !== "declined" && (
           <Button
-            icon={item.status === "accepted" ? "chatbubble-outline" : "chatbubbles-outline"}
+            icon={
+              item.status === "accepted"
+                ? "chatbubble-outline"
+                : "chatbubbles-outline"
+            }
             disabled={!!busy}
             loading={busy === item.id}
             onPress={() => void open(item, true)}
@@ -509,7 +539,9 @@ export default function ActivityNotifications() {
       ) : !feed.length && !notifications.error && !profileLikes.error ? (
         <Empty
           icon="notifications-outline"
-          title={filter === "all" ? "Nothing here yet" : "Nothing in this filter"}
+          title={
+            filter === "all" ? "Nothing here yet" : "Nothing in this filter"
+          }
           description="Profile likes and updates about your plans appear here."
         >
           {filter !== "all" && (

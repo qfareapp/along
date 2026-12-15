@@ -37,7 +37,7 @@ import { NotificationBell } from "./ActivityNotifications";
 import { useAppLayout } from "../components/layout";
 import { AirportDiscovery, AirportHeaderButton } from "./AirportMode";
 import { TourTarget, useFeatureTourAutoStart } from "./FeatureTour";
-import { MemberPhoto, ProfileCard } from "../components/DiscoveryCard";
+import { loadMemberPhoto, MemberPhoto, ProfileCard } from "../components/DiscoveryCard";
 import { useAirportState } from "../services/airports";
 export { MemberPhoto } from "../components/DiscoveryCard";
 
@@ -124,6 +124,18 @@ function DiscoveryFeed() {
   const candidates =
     feed.data?.filter((profile) => !dismissed.has(profile.id)) ?? [];
   const member = candidates[0];
+  const nextPhotoIds = candidates.slice(1, 3).map((candidate) => candidate.photoIds[0]).filter(Boolean).join(",");
+  useEffect(() => {
+    let cancelled = false;
+    // Prefetch only the next two main photos, sequentially, using the same private in-memory cache as the card.
+    void (async () => {
+      for (const photoId of nextPhotoIds.split(",").filter(Boolean)) {
+        if (cancelled) break;
+        await client.prefetchQuery({ queryKey: ["member-photo", photoId, 0], queryFn: ({signal}) => loadMemberPhoto(photoId, signal), staleTime: 300000, gcTime: 300000 });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [client, nextPhotoIds]);
   const likedMe = useLikedMe();
   const { refetch: refetchFeed, isFetching: fetchingFeed } = feed;
   useEffect(() => {
@@ -522,6 +534,7 @@ function PersonDetail({ id, planId, communityId }: { id: string; planId?: string
         name: p.name,
         age: p.age,
         verified: p.identityVerified,
+        photoMatched: p.photoMatched,
         occupation: p.occupation,
         location: p.city,
         bio: p.bio,
@@ -530,6 +543,9 @@ function PersonDetail({ id, planId, communityId }: { id: string; planId?: string
         firstPlan: p.firstPlanIntent,
         relationship: p.relationshipIntent,
         mutualMatch: p.mutualMatch,
+        recent: p.recent,
+        id: p.id,
+        photoId: p.photoIds[0] ?? null,
         details: p.details,
         memberSince: formatMonthYear(p.memberSince),
         plans: p.plans?.map((plan) => ({

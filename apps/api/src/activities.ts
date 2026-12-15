@@ -9,12 +9,14 @@ import {
   Category,
   Conversation,
   Match,
+  Block,
   Profile,
   ProfilePhoto,
   User,
 } from "./models.js";
 import { compatibleProfiles } from "./discovery.js";
 import { fail, requireReady, vibeCategories } from "./onboarding.js";
+import { requireVerifiedIdentity } from "./identity-required.js";
 import { ensureMatch, pairKey } from "./chat.js";
 import { addAcceptedGroupMember } from "./plan-group-service.js";
 import { enqueuePush } from "./push.js";
@@ -53,8 +55,8 @@ export const liveActivityFilter = (now = new Date()) => ({
   status: "active",
   ownerState: { $nin: ["paused", "successful", "closed", "expired"] },
   $or: [
-    { startsAt: { $gte: now } },
     { endsAt: { $gt: now } },
+    { endsAt: null, startsAt: { $gt: now } },
     { recurring: true, endsAt: null },
   ],
 });
@@ -236,6 +238,50 @@ export async function serializePlans(
       chatByMatch.get(String(match._id)),
     ]),
   );
+  // Main photos of the first few accepted members of public group plans, so
+  // cards can show who is going. Blocked members are never shown.
+  const sharedGroups = rows.filter(
+    (a) => a.activityType === "group" && a.visibility !== "private",
+  );
+  const joinedByPlan = new Map<string, string[]>();
+  if (sharedGroups.length) {
+    const blocks = await Block.find({
+      $or: [{ user: userId }, { target: userId }],
+    })
+      .select("user target")
+      .lean();
+    const hidden = new Set(
+      blocks.map((b) =>
+        String(b.user) === userId ? String(b.target) : String(b.user),
+      ),
+    );
+    for (const a of sharedGroups)
+      joinedByPlan.set(
+        String(a._id),
+        (a.participants ?? [])
+          .map(String)
+          .filter((id: string) => id !== String(a.creator) && !hidden.has(id))
+          .slice(0, detail ? 100 : 6),
+      );
+  }
+  const joinedIds = [...new Set([...joinedByPlan.values()].flat())];
+  const joinedProfiles = joinedIds.length
+    ? await Profile.find({ user: { $in: joinedIds } })
+        .select("user photos")
+        .lean()
+    : [];
+  const joinedUsers = new Map(
+    (joinedIds.length
+      ? await User.find({ _id: { $in: joinedIds }, status: "active" })
+          .select("name identityVerified")
+          .lean()
+      : []
+    ).map((u) => [String(u._id), u]),
+  );
+  const joinedActive = new Set(joinedUsers.keys());
+  const joinedPhoto = new Map(
+    joinedProfiles.map((p) => [String(p.user), p.photos?.[0] ?? null]),
+  );
   const photoIds = profiles
     .flatMap((p) => p.photos)
     .filter((id) => mongoose.isObjectIdOrHexString(id));
@@ -302,13 +348,34 @@ export async function serializePlans(
         participationPolicy: a.participationPolicy ?? "approval",
         capacity,
         placesLeft,
+        ...(joinedByPlan.has(String(a._id))
+          ? {
+              joinedCount: a.participants?.length ?? 0,
+              joinedPhotos: (joinedByPlan.get(String(a._id)) ?? [])
+                .filter((id) => joinedActive.has(id) && joinedPhoto.get(id))
+                .map((id) => joinedPhoto.get(id) as string)
+                .slice(0, 3),
+              ...(detail
+                ? {
+                    members: (joinedByPlan.get(String(a._id)) ?? [])
+                      .filter((id) => joinedActive.has(id))
+                      .map((id) => ({
+                        id,
+                        name: joinedUsers.get(id)!.name,
+                        photoId: joinedPhoto.get(id) ?? null,
+                        verified: !!joinedUsers.get(id)!.identityVerified,
+                        own: id === userId,
+                      })),
+                  }
+                : {}),
+            }
+          : {}),
         availability: placesLeft === 0 ? "full" : "open",
         expired:
           a.ownerState === "expired" ||
           !(
-            (a.startsAt && new Date(a.startsAt) >= today) ||
-            (a.endsAt && new Date(a.endsAt) > today) ||
-            (a.recurring && !a.endsAt)
+            (a.endsAt ? new Date(a.endsAt) > today :
+              (a.recurring || (a.startsAt && new Date(a.startsAt) > today)))
           ),
         saved: saved.has(String(a._id)),
         interested: !!interest,
@@ -368,7 +435,10 @@ export async function acceptActivityInterest(
 ) {
   const interest = await ActivityInterest.findById(objectId(interestId));
   if (!interest) throw fail(404, "Request unavailable.");
+  await requireVerifiedIdentity(ownerId);
+  await requireVerifiedIdentity(String(interest.user));
   const activity = await visibleActivity(ownerId, String(interest.activity));
+  if (activity.experienceEvent) throw fail(409, "Use the event hangout controls to manage this request.");
   if (activity.community) {
     await communityAccess(ownerId, String(activity.community), false);
     await communityAccess(String(interest.user), String(activity.community));
@@ -425,7 +495,7 @@ export async function acceptActivityInterest(
             },
           ],
         },
-        { $addToSet: { participants: interest.user } },
+        { $addToSet: { participants: interest.user }, $inc: { groupChatRevision: 1 } },
         { new: true, session },
       );
       if (!reserved) throw fail(409, "Activity Full");
@@ -932,7 +1002,9 @@ export function activitiesRouter() {
     res.json({ data: { ownerState: data.ownerState } });
   });
   router.post("/:id/interests", async (req: AuthedRequest, res) => {
+    await requireVerifiedIdentity(req.userId!);
     const activity = await visibleActivity(req.userId!, req.params.id);
+    if (activity.experienceEvent) throw fail(409, "Use the event hangout controls to request to join.");
     if (activity.community) {
       res
         .status(201)

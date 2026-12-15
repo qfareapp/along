@@ -1,7 +1,9 @@
+import { useVerifyPrompt } from "../store/useVerifyPrompt";
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { apiRequest } from "./apiRequest";
 import { clearPushRegistration } from "./pushSession";
+import { clearAllOutbox, countOutboxMessages, pauseOutboxAdditions, resumeOutboxAdditions } from "./outboxStorage";
 
 export const demoMode = process.env.EXPO_PUBLIC_DEMO_MODE === "true";
 const baseUrl = process.env.EXPO_PUBLIC_API_URL;
@@ -44,6 +46,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: string,
   ) {
     super(message);
   }
@@ -58,6 +61,7 @@ export async function storeSession(accessToken: string, refreshToken: string) {
   await SecureStore.setItemAsync("along.refresh", refreshToken);
 }
 export async function clearSession() {
+  await clearAllOutbox().catch(() => {});
   await clearPushRegistration().catch(() => {});
   webAccessToken = null;
   webRefreshToken = null;
@@ -68,10 +72,20 @@ export async function clearSession() {
     ]);
 }
 /** Fail visibly while offline; keep credentials until the server confirms revocation. */
-export async function signOutSession() {
+export class UnsentMessagesError extends Error {
+  constructor(public count: number) {
+    super("There are unsent messages on this device.");
+  }
+}
+export async function signOutSession(discardUnsent = false) {
   if (signingOut) throw new Error("Sign-out is already in progress.");
   signingOut = true;
   try {
+    await pauseOutboxAdditions();
+    if (!discardUnsent && !demoMode) {
+      const count = await countOutboxMessages();
+      if (count > 0) throw new UnsentMessagesError(count);
+    }
     if (!demoMode) {
       if (refreshPending) await refreshPending;
       const refreshToken =
@@ -98,6 +112,7 @@ export async function signOutSession() {
     }
     await clearSession();
   } finally {
+    resumeOutboxAdditions();
     signingOut = false;
   }
 }
@@ -180,11 +195,19 @@ export async function api<T>(
       return api<T>(path, options, true);
     if (response.status === 204) return undefined as T;
     const body = await response.json();
-    if (!response.ok)
+    if (!response.ok) {
+      // Joining and creating plans needs a matched selfie: the popup asks the
+      // member to verify, so screens get an empty message and show no red text.
+      const verifyNeeded = body.error?.code === "IDENTITY_REQUIRED";
+      if (verifyNeeded) useVerifyPrompt.getState().show();
       throw new ApiError(
-        body.error?.message ?? "Unable to connect. Please try again.",
+        verifyNeeded
+          ? ""
+          : (body.error?.message ?? "Unable to connect. Please try again."),
         response.status,
+        body.error?.code,
       );
+    }
     return body.data as T;
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError")

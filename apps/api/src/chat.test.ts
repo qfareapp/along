@@ -20,6 +20,7 @@ const { User, ProfileSwipe, Match, Conversation, Message } =
   await import("./models.js");
 const { eligibleProfile } = await import("./test-fixtures.js");
 const { tokens } = await import("./auth.js");
+const { chatEvents } = await import("./chat-events.js");
 const app = createApp();
 let db: MongoMemoryReplSet;
 const ids: Record<string, string> = {},
@@ -122,10 +123,33 @@ test("both members can message; unread counts clear when read", async () => {
   assert.equal(sent.body.data.own, true);
   assert.equal((await send("asha", conversationId, "   ")).status, 400);
   assert.equal((await list("ben")).body.data[0].unread, 1);
+  const receiptPath = `/api/v1/conversations/${conversationId}/delivered`;
+  const pendingPath = `/api/v1/conversations/${conversationId}/pending-delivery`;
+  assert.equal((await request(app).get(pendingPath).set(as("cara"))).status, 404);
+  const pending = await request(app).get(pendingPath).set(as("ben"));
+  assert.equal(pending.status, 200);
+  assert.deepEqual(pending.body.data.map((m: { id: string }) => m.id), [sent.body.data.id]);
+  assert.equal((await list("ben")).body.data[0].unread, 1);
+  assert.equal((await request(app).post(receiptPath).set(as("cara")).send({ messageIds: [sent.body.data.id] })).status, 404);
+  assert.equal((await request(app).post(receiptPath).set(as("asha")).send({ messageIds: [sent.body.data.id] })).status, 204);
+  assert.equal((await Message.findById(sent.body.data.id))?.deliveredAt, undefined);
+  assert.equal((await request(app).post(receiptPath).set(as("ben")).send({ messageIds: [sent.body.data.id] })).status, 204);
+  assert.deepEqual((await request(app).get(pendingPath).set(as("ben"))).body.data, []);
+  const delivered = await request(app).get(`/api/v1/conversations/${conversationId}`).set(as("asha"));
+  assert.ok(delivered.body.data.messages[0].deliveredAt);
+  assert.equal(delivered.body.data.messages[0].readAt, null);
+  assert.equal((await request(app).post(receiptPath).set(as("ben")).send({ messageIds: [sent.body.data.id] })).status, 204);
+  const readEvents: string[] = [];
+  const onRead = (id: string) => readEvents.push(id);
+  chatEvents.on("changed", onRead);
   const thread = await request(app)
     .get(`/api/v1/conversations/${conversationId}`)
     .set(as("ben"));
+  chatEvents.off("changed", onRead);
   assert.equal(thread.status, 200);
+  assert.deepEqual(readEvents, [conversationId]);
+  const senderView = await request(app).get(`/api/v1/conversations/${conversationId}`).set(as("asha"));
+  assert.ok(senderView.body.data.messages.find((m: { id: string }) => m.id === sent.body.data.id)?.readAt);
   assert.equal(thread.body.data.messages[0].own, false);
   assert.equal(thread.body.data.canSend, true);
   assert.equal((await list("ben")).body.data[0].unread, 0);

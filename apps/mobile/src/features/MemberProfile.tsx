@@ -35,6 +35,7 @@ import { useCategories } from "../services/categories";
 import { colors as c } from "../theme";
 import type { IconName } from "./data";
 import { useAppLayout } from "../components/layout";
+import { RecentActivity, type RecentItem } from "../components/RecentActivity";
 
 export type MemberPlan = {
   id: string;
@@ -47,6 +48,7 @@ export type MemberProfileData = {
   name: string;
   age?: number;
   verified?: boolean;
+  photoMatched?: boolean;
   occupation?: string;
   location?: string;
   distance?: string;
@@ -59,6 +61,11 @@ export type MemberProfileData = {
   details?: Record<string, string>;
   memberSince?: string;
   plans?: MemberPlan[];
+  /** Moments and plans from the last 24 hours. */
+  recent?: RecentItem[];
+  id?: string;
+  /** Main photo shown on the activity cards. */
+  photoId?: string | null;
   /** Both people fit each other's age and gender preferences. */
   mutualMatch?: boolean;
 };
@@ -225,6 +232,12 @@ export function MemberProfileView({
       </View>
 
       <View style={styles.sheet}>
+        {p.photoMatched && (
+          <Text style={text.muted}>
+            Photo matched · The main photo matched a submitted photo. Identity
+            and liveness are not verified.
+          </Text>
+        )}
         {(!!intent || mutual || !!p.mutualMatch) && (
           <View style={styles.pills}>
             {mutual && (
@@ -357,7 +370,41 @@ export function MemberProfileView({
           </Section>
         )}
 
-        {onVibeCheck && <Button variant="outline" disabled={busy} onPress={onVibeCheck}>Try their Vibe Check</Button>}
+        {onVibeCheck && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Try ${p.name}'s Vibe Check`}
+            disabled={busy}
+            onPress={onVibeCheck}
+            style={({ pressed }) => [
+              { marginVertical: 16 },
+              pressed && { opacity: 0.9, transform: [{ scale: 0.99 }] },
+              busy && { opacity: 0.6 },
+            ]}
+          >
+            <LinearGradient
+              colors={["#FFEDE5", "#FFDCCF"]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.vibe}
+            >
+              <View style={styles.vibeIcon}>
+                <Ionicons name="sparkles" size={20} color={c.white} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.vibeTitle}>Try their Vibe Check</Text>
+                <Text style={styles.vibeSub}>
+                  A quick, fun way to see how well you click
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={c.coralBright}
+              />
+            </LinearGradient>
+          </Pressable>
+        )}
         <Notice>
           A shared plan is a starting point. Romantic interest is always a
           separate, mutual choice.
@@ -365,28 +412,39 @@ export function MemberProfileView({
 
         {children}
 
+        {!!p.recent && (
+          <RecentActivity
+            items={p.recent}
+            name={p.name}
+            authorId={p.id}
+            photoId={p.photoId}
+          />
+        )}
+
         <View style={styles.actions}>
-          {(onLike || (mutual && onChat)) && <View style={{ flex: 1 }}>
-            {mutual && onChat ? (
-              <Button
-                variant="coral"
-                icon="chatbubble-ellipses"
-                onPress={onChat}
-              >
-                {`Message ${p.name}`}
-              </Button>
-            ) : onLike ? (
-              <Button
-                variant="coral"
-                icon={liked ? "heart" : "heart-outline"}
-                loading={busy}
-                disabled={liked}
-                onPress={onLike}
-              >
-                {liked ? "Liked" : `Like ${p.name}`}
-              </Button>
-            ) : null}
-          </View>}
+          {(onLike || (mutual && onChat)) && (
+            <View style={{ flex: 1 }}>
+              {mutual && onChat ? (
+                <Button
+                  variant="coral"
+                  icon="chatbubble-ellipses"
+                  onPress={onChat}
+                >
+                  {`Message ${p.name}`}
+                </Button>
+              ) : onLike ? (
+                <Button
+                  variant="coral"
+                  icon={liked ? "heart" : "heart-outline"}
+                  loading={busy}
+                  disabled={liked}
+                  onPress={onLike}
+                >
+                  {liked ? "Liked" : `Like ${p.name}`}
+                </Button>
+              ) : null}
+            </View>
+          )}
           {onSave && (
             <IconButton
               icon={saved ? "bookmark" : "bookmark-outline"}
@@ -438,6 +496,25 @@ function MenuRow({
 }
 const PHOTO_HEIGHT = 460;
 const styles = StyleSheet.create({
+  vibe: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#FFCDBD",
+  },
+  vibeIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.coralBright,
+  },
+  vibeTitle: { fontSize: 16, fontWeight: "800", color: c.charcoal },
+  vibeSub: { fontSize: 12, color: c.muted },
   hero: {
     height: PHOTO_HEIGHT,
     marginHorizontal: -22,

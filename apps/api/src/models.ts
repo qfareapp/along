@@ -25,8 +25,8 @@ export const userSchema = new Schema(
     name: { type: String, required: true, maxlength: 60 },
     birthDate: {
       type: Date,
-      required: function (this: { adminRole?: string }) {
-        return !this.adminRole;
+      required: function (this: { adminRole?: string; businessOnly?: boolean }) {
+        return !this.adminRole && !this.businessOnly;
       },
       select: false,
     },
@@ -45,6 +45,7 @@ export const userSchema = new Schema(
     passwordResetAttempts: { type: Number, select: false },
     identityVerified: { type: Boolean, default: false },
     adminRole: { type: String, default: null },
+    businessOnly: { type: Boolean, default: false },
     restrictions: {
       posting: { type: Boolean, default: false },
       messaging: { type: Boolean, default: false },
@@ -74,6 +75,7 @@ export const profileSchema = new Schema(
     gender: String,
     interests: [String],
     photos: [String],
+    photoMatchedId: { type: String, default: null },
     preferences: {
       genders: [String],
       minAge: Number,
@@ -212,6 +214,7 @@ export const activitySchema = new Schema(
   {
     creator: ref("User"),
     community: { type: Schema.Types.ObjectId, ref: "Community", index: true },
+    experienceEvent: { type: Schema.Types.ObjectId, ref: "ExperienceEvent", index: true },
     participationPolicy: {
       type: String,
       enum: ["approval", "open"],
@@ -271,6 +274,7 @@ export const activitySchema = new Schema(
     capacity: { type: Number, min: 1, max: 100 },
     participants: [{ type: Schema.Types.ObjectId, ref: "User" }],
     groupChatRevision: { type: Number, default: 0, select: false },
+    experienceGuardRevision: { type: Number, default: 0, select: false },
     zone: { type: String, required: true },
     startsAt: { type: Date, required: true },
     recurring: { type: Boolean, default: false },
@@ -371,6 +375,7 @@ const messageSchema = new Schema(
     gameSession: { type: Schema.Types.ObjectId, ref: "GameSession" },
     gameEvent: String,
     gameEventKey: String,
+    deliveredAt: Date,
     readAt: Date,
   },
   { timestamps: true },

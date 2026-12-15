@@ -133,6 +133,7 @@ export function useCommunityLive(id: string, enabled: boolean) {
 }
 export function useEventGroupLive(id: string, enabled: boolean) {
   const client = useQueryClient();
+  const [connected, setConnected] = useState(false);
   useEffect(() => {
     if (!id || !enabled || !apiBaseUrl || demoMode) return;
     const socket = io(
@@ -147,14 +148,19 @@ export function useEventGroupLive(id: string, enabled: boolean) {
       void client.invalidateQueries({ queryKey: ["plan-groups"] });
     };
     socket.on("connect", () => {
-      socket.emit("event:subscribe", { groupId: id });
-      changed();
+      setConnected(false);
+      socket.emit("event:subscribe", { groupId: id }, (result: {ok?: boolean}) => {
+        if (result?.ok) { setConnected(true); changed(); }
+      });
     });
+    socket.on("disconnect", () => setConnected(false));
+    socket.on("connect_error", () => setConnected(false));
     socket.on("event:changed", changed);
     const retry = setInterval(() => {
       if (!socket.connected) socket.connect();
     }, 15000);
     socket.on("event:access-revoked", () => {
+      setConnected(false);
       client.removeQueries({ queryKey: ["plan-group", id] });
       changed();
       socket.disconnect();
@@ -164,4 +170,5 @@ export function useEventGroupLive(id: string, enabled: boolean) {
       socket.disconnect();
     };
   }, [client, enabled, id]);
+  return enabled && connected;
 }

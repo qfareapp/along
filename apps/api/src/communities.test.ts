@@ -73,6 +73,7 @@ beforeEach(async () => {
       name: `Member ${i}`,
       passwordHash: "fixture",
       birthDate: "1995-01-01",
+      identityVerified: true,
     });
     users.push(String(user._id));
     access.push((await tokens(String(user._id))).accessToken);
@@ -134,6 +135,7 @@ test("six configurable communities seed idempotently and require authentication"
   assert.equal(result.body.data.items[0].memberCount, 0);
 });
 test("concurrent joins/leaves maintain one membership and exact counts without verification or matches", async () => {
+  await User.updateOne({ _id: users[0] }, { $set: { identityVerified: false } });
   const responses = await Promise.all(Array.from({ length: 5 }, () => join()));
   assert.ok(
     responses.every((r) => r.status === 200),
@@ -313,7 +315,7 @@ test("message reports capture private evidence and child safety priority", async
   assert.equal(report!.priority, 100);
   assert.equal(report!.evidenceText, "Reported message");
 });
-test("unverified eligible member creates community plans and idempotent retries preserve limits", async () => {
+test("verified member creates community plans and idempotent retries preserve limits", async () => {
   await join();
   const body = planBody();
   const first = await post("/activities", body);

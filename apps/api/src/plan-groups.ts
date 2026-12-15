@@ -6,6 +6,7 @@ import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { authenticate, type AuthedRequest } from "./auth.js";
 import { fail, requireReady } from "./onboarding.js";
+import { requireVerifiedIdentity } from "./identity-required.js";
 import { config } from "./config.js";
 import { readChatAttachment, storeChatAttachment } from "./chat-storage.js";
 import {
@@ -273,6 +274,7 @@ export function planGroupsRouter() {
     });
   });
   router.post("/", write, async (req: AuthedRequest, res) => {
+    await requireVerifiedIdentity(req.userId!);
     const input = z
       .object({
         activityId: z.string(),
@@ -396,6 +398,7 @@ export function planGroupsRouter() {
         })
         .strict()
         .parse(req.body);
+      if (input.action !== "delete") await requireVerifiedIdentity(req.userId!);
       await mongoose.connection.transaction(async (session) => {
         const access = await authorisePlanGroup(
           req.userId!,
@@ -459,6 +462,7 @@ export function planGroupsRouter() {
     },
   );
   router.patch("/:id/settings", write, async (req: AuthedRequest, res) => {
+    await requireVerifiedIdentity(req.userId!);
     const { messagingMode } = z
       .object({ messagingMode: z.enum(["everyone", "organiser_only"]) })
       .strict()
@@ -498,6 +502,7 @@ export function planGroupsRouter() {
     "/:id/members/:userId",
     write,
     async (req: AuthedRequest, res) => {
+      await requireVerifiedIdentity(req.userId!);
       const targetId = groupId(req.params.userId);
       await mongoose.connection.transaction(async (session) => {
         const access = await authorisePlanGroup(
@@ -517,6 +522,7 @@ export function planGroupsRouter() {
         if (member.removedAt) return;
         member.removedAt = new Date();
         await member.save({ session });
+        await Activity.updateOne({ _id: access.activity._id }, { $inc: { groupChatRevision: 1 } }, { session });
         if (access.activity.community) {
           await Activity.updateOne(
             { _id: access.activity._id },
@@ -547,6 +553,8 @@ export function planGroupsRouter() {
     },
   );
   router.post("/:id/messages", write, async (req: AuthedRequest, res) => {
+    const initialAccess = await authorisePlanGroup(req.userId!, req.params.id);
+    if (!initialAccess.activity.experienceEvent) await requireVerifiedIdentity(req.userId!);
     const input = z
       .object({
         text: z.string().trim().min(1).max(2000),
@@ -600,6 +608,7 @@ export function planGroupsRouter() {
       const userId = req.userId!;
       // Refuse non-members before reading the form or touching storage.
       const before = await authorisePlanGroup(userId, req.params.id);
+      if (!before.activity.experienceEvent) await requireVerifiedIdentity(userId);
       const input = z
         .object({
           text: z.string().trim().max(2000).default(""),

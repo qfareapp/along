@@ -9,6 +9,7 @@ import {
 import { fail } from "./onboarding.js";
 import { enqueuePush } from "./push.js";
 import { Community, CommunityMembership } from "./community-models.js";
+import { ExperienceEvent } from "./experience-models.js";
 
 export const groupId = (value: unknown) => {
   if (typeof value !== "string" || !mongoose.isObjectIdOrHexString(value))
@@ -79,6 +80,7 @@ export async function authorisePlanGroup(
     )
       throw fail(404, "Group chat unavailable.");
   }
+  if (activity.experienceEvent && (activity.ownerState !== "live" || !(await ExperienceEvent.exists({ _id: activity.experienceEvent, active: true, reviewStatus: "PUBLISHED", endsAt: { $gt: new Date() }, attendees: { $all: [userId, activity.creator] } }).session(session ?? null)))) throw fail(404, "Group chat unavailable.");
   const members = await selectedGroupUsers(activity, session);
   if (
     !members.some((u) => String(u._id) === userId) ||
@@ -165,6 +167,7 @@ export function groupMessageDto(
     pinned: !!message.pinnedAt,
     kind: message.kind,
     own: senderId === userId,
+    clientId: senderId === userId ? (message.clientId ?? null) : null,
     createdAt: message.createdAt,
     sender: {
       id: senderId,
@@ -240,6 +243,13 @@ export async function decorateGroupMessages(
   userId: string,
   access: GroupAccess,
 ) {
+  // Only count currently visible members who were eligible to see the message.
+  // Do not reveal names or read positions to other participants.
+  const readers = await PlanGroupMember.find({
+    group: access.group._id,
+    user: { $in: access.members.map((member) => member._id), $ne: userId },
+    removedAt: null,
+  }).select("joinedAfter lastReadSequence").lean();
   const reactions = await PlanGroupReaction.find({
     message: { $in: messages.map((m) => m._id) },
     user: { $nin: access.hiddenSenders },
@@ -253,6 +263,9 @@ export async function decorateGroupMessages(
   }).lean();
   return messages.map((m) => ({
     ...groupMessageDto(m, userId, access),
+    readByCount: String(m.sender) === userId && !m.deletedAt
+      ? readers.filter((reader) => reader.joinedAfter < m.sequence && reader.lastReadSequence >= m.sequence).length
+      : undefined,
     reply: (() => {
       const r = replies.find((r) => String(r._id) === String(m.replyTo));
       return r
