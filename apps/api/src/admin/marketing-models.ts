@@ -92,3 +92,20 @@ marketingClick.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 marketingClick.index({ link: 1, createdAt: -1 });
 marketingClick.index({ collaboration: 1, createdAt: -1 });
 export const MarketingClick = mongoose.model("MarketingClick", marketingClick);
+
+const application = new Schema({
+  name: { type: String, required: true, maxlength: 100 },
+  instagram: { type: String, required: true, maxlength: 30 },
+  email: { type: String, required: true, maxlength: 254 },
+  city: { type: String, required: true, maxlength: 100 },
+  category: { type: String, required: true },
+  message: { type: String, maxlength: 2000, default: "" },
+  termsVersion: { type: String, required: true },
+  termsAcceptedAt: { type: Date, required: true },
+  status: { type: String, enum: ["pending", "accepted", "rejected"], default: "pending", required: true },
+  reviewedAt: Date, reviewedBy: { type: Schema.Types.ObjectId, ref: "User" },
+  reviewReason: String, creator: { type: Schema.Types.ObjectId, ref: "MarketingCreator" },
+}, { timestamps: true });
+application.index({ status: 1, createdAt: -1 });
+application.index({ instagram: 1 }, { unique: true, partialFilterExpression: { status: "pending" } });
+export const MarketingApplication = mongoose.model("MarketingApplication", application);

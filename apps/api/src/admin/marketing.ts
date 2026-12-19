@@ -5,7 +5,7 @@ import multer from "multer";
 import { compressPhoto } from "../compress-photo.js";
 import { storePhoto, readCloudinaryPhoto, deleteCloudinaryPhoto } from "../photos.js";
 import { z } from "zod";
-import { MarketingCreator, MarketingCampaign, MarketingCollaboration, MarketingContent, MarketingPerformanceSnapshot, MarketingEvidence, MarketingSettings, MarketingLink, MarketingClick, collaborationStatuses } from "./marketing-models.js";
+import { MarketingApplication, MarketingCreator, MarketingCampaign, MarketingCollaboration, MarketingContent, MarketingPerformanceSnapshot, MarketingEvidence, MarketingSettings, MarketingLink, MarketingClick, collaborationStatuses } from "./marketing-models.js";
 import { AuditLog } from "./models.js";
 import { fail, permit, type AdminRequest } from "./security.js";
 
@@ -44,6 +44,30 @@ async function audited<T>(req: AdminRequest, action: string, work: (session: mon
 export function marketingAdminRouter() {
   const router = Router();
   router.use(permit("admins.manage"));
+  router.get("/applications", async (_req, res) => {
+    const items = await MarketingApplication.find().sort({ createdAt: -1 }).limit(200).lean();
+    res.json({ data: items });
+  });
+  router.post("/applications/:id/decision", async (req: AdminRequest, res) => {
+    const id = objectId.parse(req.params.id);
+    const body = z.object({ decision: z.enum(["accepted", "rejected"]), reason }).strict().parse(req.body);
+    const result = await audited(req, `marketing.application.${body.decision}`, async session => {
+      const application = await MarketingApplication.findById(id).session(session);
+      if (!application) throw fail(404, "Application not found.");
+      if (application.status !== "pending") throw fail(409, "Application was already reviewed. Refresh the page.");
+      let creator = null;
+      if (body.decision === "accepted") {
+        creator = await MarketingCreator.findOne({ instagram: application.instagram }).session(session);
+        if (!creator) {
+          [creator] = await MarketingCreator.create([{ name: application.name, instagram: application.instagram, email: application.email, city: application.city, category: application.category, status: "active" }], { session });
+        }
+      }
+      const updated = await MarketingApplication.findOneAndUpdate({ _id: id, status: "pending" }, { $set: { status: body.decision, reviewedBy: req.admin!.id, reviewedAt: new Date(), reviewReason: body.reason, ...(creator ? { creator: creator._id } : {}) } }, { new: true, session }).lean();
+      if (!updated) throw fail(409, "Application was already reviewed. Refresh the page.");
+      return { value: updated, target: id, before: { status: "pending" }, after: { status: body.decision, creator: creator?._id }, reason: body.reason };
+    });
+    res.json({ data: result });
+  });
   router.get("/creators", async (req, res) => {
     const q = z.string().trim().max(100).default("").parse(req.query.q);
     const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

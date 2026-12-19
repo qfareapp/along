@@ -11,13 +11,13 @@ process.env.ADMIN_AUTH_MODE = "mfa";
 const { createApp } = await import("../app.js");
 const { User } = await import("../models.js");
 const { AdminRole, AdminSession, AuditLog } = await import("./models.js");
-const { MarketingCreator, MarketingCollaboration } = await import("./marketing-models.js");
+const { MarketingApplication, MarketingCreator, MarketingCollaboration } = await import("./marketing-models.js");
 const { digest } = await import("../auth.js");
 const app = createApp();
 let db: MongoMemoryReplSet;
 const csrf = "csrf-test-token", sessionToken = crypto.randomBytes(48).toString("base64url"), cookie = `along_admin=${sessionToken}`, origin = "http://localhost:3000";
 const post = (path:string, body:unknown) => request(app).post(`/api/v1/admin/marketing${path}`).set("Cookie",cookie).set("Origin",origin).set("X-CSRF-Token",csrf).send(body);
-before(async()=>{db=await MongoMemoryReplSet.create({replSet:{count:1}});await mongoose.connect(db.getUri());await Promise.all([MarketingCreator.init(),MarketingCollaboration.init()]);await AdminRole.create({slug:"marketing-test",name:"Marketing test",permissions:["admins.manage"]});const user=await User.create({name:"Admin",email:"marketing-admin@example.test",passwordHash:"unused",birthDate:"1990-01-01",adminRole:"marketing-test",status:"active"});await AdminSession.create({user:user._id,tokenHash:digest(sessionToken),csrf,expiresAt:new Date(Date.now()+3600000),lastSeenAt:new Date()});},{timeout:180000});
+before(async()=>{db=await MongoMemoryReplSet.create({replSet:{count:1}});await mongoose.connect(db.getUri());await Promise.all([MarketingApplication.init(),MarketingCreator.init(),MarketingCollaboration.init()]);await AdminRole.create({slug:"marketing-test",name:"Marketing test",permissions:["admins.manage"]});const user=await User.create({name:"Admin",email:"marketing-admin@example.test",passwordHash:"unused",birthDate:"1990-01-01",adminRole:"marketing-test",status:"active"});await AdminSession.create({user:user._id,tokenHash:digest(sessionToken),csrf,expiresAt:new Date(Date.now()+3600000),lastSeenAt:new Date()});},{timeout:180000});
 after(async()=>{await mongoose.disconnect();if(db)await db.stop();});
 test("marketing requires an authorized administrative session",async()=>{assert.equal((await request(app).get("/api/v1/admin/marketing/creators")).status,401);assert.equal((await request(app).get("/api/v1/admin/marketing/creators").set("Cookie",cookie)).status,200);assert.equal((await request(app).post("/api/v1/admin/marketing/creators").set("Cookie",cookie).send({})).status,403);});
 test("normalized usernames are unique and assignments are audited",async()=>{const first=await post("/creators",{name:"Creator",instagram:"@Example_Name",category:"Food"});assert.equal(first.status,201,JSON.stringify(first.body));assert.equal(first.body.data.instagram,"example_name");assert.equal((await post("/creators",{name:"Other",instagram:"example_NAME",category:"Food"})).status,409);const campaign=await post("/campaigns",{name:"Launch",type:"Influencer collaboration",objective:"Increase app awareness",startsAt:"2026-01-01",endsAt:"2027-01-01",budgetPaise:10000});assert.equal(campaign.status,201,JSON.stringify(campaign.body));const collab=await post("/collaborations",{creator:first.body.data._id,campaign:campaign.body.data._id});assert.equal(collab.status,201,JSON.stringify(collab.body));assert.equal((await post("/collaborations",{creator:first.body.data._id,campaign:campaign.body.data._id})).status,409);assert.equal(await AuditLog.countDocuments({action:{$in:["marketing.creator.create","marketing.campaign.create","marketing.collaboration.create"]}}),3);const invalid=await request(app).patch(`/api/v1/admin/marketing/collaborations/${collab.body.data._id}/status`).set("Cookie",cookie).set("Origin",origin).set("X-CSRF-Token",csrf).send({status:"payment_approved",reason:"Invalid transition check"});assert.equal(invalid.status,409);});
@@ -65,4 +65,39 @@ test("tracking links require confirmed collaborations and redirect without expos
  const events=await MarketingClick.find({link:created.body.data._id}).lean();assert.equal(events.length,4);assert.equal(events.filter(e=>e.bot).length,1);assert.equal((events[0] as Record<string,unknown>).ip,undefined);
  const disabled=await request(app).patch(`/api/v1/admin/marketing/links/${created.body.data._id}`).set("Cookie",cookie).set("Origin",origin).set("X-CSRF-Token",csrf).send({active:false,reason:"Pause campaign tracking link"});assert.equal(disabled.status,200);
  const invalid=await request(app).get(path).set("User-Agent","Android");assert.equal(invalid.headers.location,"https://stayalong.in/");assert.equal(await MarketingClick.countDocuments({link:created.body.data._id}),4);
+});
+
+test("public creator applications require consent and admins can review them safely", async () => {
+ const url = "/api/v1/creator-applications";
+ const body = { name: "New Creator", instagram: "@New_Creator", email: "Creator@example.test", city: "Kolkata", category: "Food", message: "I make food videos", termsVersion: "creator-application-2026-12", termsAccepted: true };
+ const preflight = await request(app).options(url).set("Origin", "https://stayalong.in").set("Access-Control-Request-Method", "POST").set("Access-Control-Request-Headers", "content-type");
+ assert.equal(preflight.headers["access-control-allow-origin"], "https://stayalong.in");
+ assert.equal((await request(app).post(url).send({ ...body, termsAccepted: false })).status, 400);
+ const submitted = await request(app).post(url).set("Origin", "https://stayalong.in").send(body);
+ assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+ assert.equal(submitted.headers["access-control-allow-origin"], "https://stayalong.in");
+ assert.equal((await request(app).post(url).send(body)).status, 409);
+ assert.equal((await request(app).get("/api/v1/admin/marketing/applications")).status, 401);
+ const list = await request(app).get("/api/v1/admin/marketing/applications").set("Cookie", cookie);
+ assert.equal(list.status, 200); const record = list.body.data.find((x: { instagram: string }) => x.instagram === "new_creator");
+ assert.ok(record); assert.equal(record.termsVersion, body.termsVersion); assert.ok(record.termsAcceptedAt);
+ const accepted = await post(`/applications/${record._id}/decision`, { decision: "accepted", reason: "Suitable creator profile" });
+ assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+ assert.equal((await MarketingCreator.findOne({ instagram: "new_creator" }))?.email, "creator@example.test");
+ assert.equal((await post(`/applications/${record._id}/decision`, { decision: "rejected", reason: "Duplicate review attempt" })).status, 409);
+ assert.equal(await AuditLog.countDocuments({ action: "marketing.application.accepted" }), 1);
+});
+
+test("rejecting applications does not create creators and accepting an existing creator preserves their record", async () => {
+ const url = "/api/v1/creator-applications";
+ const base = { name: "Applicant", email: "applicant@example.test", city: "Kolkata", category: "Food", message: "", termsVersion: "creator-application-2026-12", termsAccepted: true };
+ assert.equal((await request(app).post(url).send({ ...base, instagram: "rejected_creator" })).status, 201);
+ const rejected = await MarketingApplication.findOne({ instagram: "rejected_creator" }).lean(); assert.ok(rejected);
+ assert.equal((await post(`/applications/${rejected._id}/decision`, { decision: "rejected", reason: "Not suitable for current campaigns" })).status, 200);
+ assert.equal(await MarketingCreator.countDocuments({ instagram: "rejected_creator" }), 0);
+ assert.equal((await request(app).post(url).send({ ...base, instagram: "Example_Name" })).status, 201);
+ const existing = await MarketingApplication.findOne({ instagram: "example_name", status: "pending" }).lean(); assert.ok(existing);
+ assert.equal((await post(`/applications/${existing._id}/decision`, { decision: "accepted", reason: "Existing creator applied" })).status, 200);
+ assert.equal(await MarketingCreator.countDocuments({ instagram: "example_name" }), 1);
+ assert.equal((await MarketingCreator.findOne({ instagram: "example_name" }))?.name, "Creator");
 });

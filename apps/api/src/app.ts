@@ -13,6 +13,7 @@ import { runtimeStatus } from "./runtime-status.js";
 import { appRateLimits } from "./rate-limits.js";
 import { requireVerifiedIdentity } from "./identity-required.js";
 import { adminRouter } from "./admin/router.js";
+import { creatorApplicationsRouter } from "./creator-applications.js";
 import { marketingRedirectRouter } from "./marketing-redirect.js";
 import { discoveryRouter } from "./discovery.js";
 import { chatRouter, pairKey } from "./chat.js";
@@ -95,6 +96,7 @@ export function createApp() {
   if (config.TRUST_PROXY_HOPS > 0)
     app.set("trust proxy", config.TRUST_PROXY_HOPS);
   app.use(helmet());
+  app.use("/api/v1/creator-applications", cors({ origin: ["https://stayalong.in", "https://www.stayalong.in"] }));
   app.use(
     cors({
       origin: [
@@ -135,6 +137,7 @@ export function createApp() {
     }
     next();
   });
+  app.use("/api/v1/creator-applications", creatorApplicationsRouter());
   const authLimit = rateLimit({ windowMs: 15 * 60000, limit: 20 });
   app.use("/api/v1/admin", adminRouter());
   app.use("/api/v1/business", restaurantPartnerRouter());
