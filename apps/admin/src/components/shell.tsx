@@ -47,6 +47,7 @@ const navigation = [
   ["Airport Mode", "/airports", CalendarDays, "settings.manage"],
   ["Communities", "/communities", Users, "settings.manage"],
   ["Restaurant partners", "/restaurant-partners", Store, "admins.manage"],
+  ["Marketing", "/marketing", LayoutDashboard, "admins.manage"],
   ["Admin roles", "/admin-roles", Users, "admins.manage"],
   ["Audit trail", "/audit-logs", ScrollText, "audit.read"],
   ["System health", "/system-health", SlidersHorizontal, "system.read"],

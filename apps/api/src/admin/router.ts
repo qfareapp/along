@@ -56,6 +56,7 @@ import { socialAdminRouter } from "./social.js";
 import { playAdminRouter } from "./play.js";
 import { airportAdminRouter } from "./airports.js";
 import { communityAdminRouter } from "./communities.js";
+import { marketingAdminRouter } from "./marketing.js";
 import { config } from "../config.js";
 import { ExperienceBanner, ExperienceBranch, ExperienceBranchStaff, ExperienceOffer, ExperienceEvent, ExperienceMedia, ExperienceEventSubmission } from "../experience-models.js";
 import { termsSchema as experienceTerms } from "../experience-redemption-service.js";
@@ -531,6 +532,7 @@ export function adminRouter() {
   router.use("/games", playAdminRouter());
   router.use("/airports", airportAdminRouter());
   router.use("/communities", communityAdminRouter());
+  router.use("/marketing", marketingAdminRouter());
   router.get("/auth/me", (req: AdminRequest, res) =>
     res.json({
       data: {

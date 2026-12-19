@@ -34,7 +34,7 @@ async function proxy(
     if (
       upstream.status !== 204 &&
       !upstream.headers.get("content-type")?.includes("application/json") &&
-      !(request.method === "GET" && /^(sponsored-experiences\/[a-f\d]{24}\/media\/[a-f\d]{24}|experiences\/banner\/image)$/i.test(path.join("/")) && upstream.headers.get("content-type")?.startsWith("image/"))
+      !(request.method === "GET" && /^(sponsored-experiences\/[a-f\d]{24}\/media\/[a-f\d]{24}|experiences\/banner\/image|marketing\/content\/[a-f\d]{24}\/evidence\/[a-f\d]{24})$/i.test(path.join("/")) && upstream.headers.get("content-type")?.startsWith("image/"))
     )
       return NextResponse.json(
         {

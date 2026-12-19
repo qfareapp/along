@@ -13,6 +13,7 @@ import { runtimeStatus } from "./runtime-status.js";
 import { appRateLimits } from "./rate-limits.js";
 import { requireVerifiedIdentity } from "./identity-required.js";
 import { adminRouter } from "./admin/router.js";
+import { marketingRedirectRouter } from "./marketing-redirect.js";
 import { discoveryRouter } from "./discovery.js";
 import { chatRouter, pairKey } from "./chat.js";
 import { notificationsRouter } from "./notifications.js";
@@ -104,6 +105,7 @@ export function createApp() {
     }),
   );
   app.use(express.json({ limit: "32kb" }));
+  app.use(marketingRedirectRouter());
   app.use(...appRateLimits());
   app.use(publicPoliciesRouter());
   app.get("/health", (_req, res) =>
