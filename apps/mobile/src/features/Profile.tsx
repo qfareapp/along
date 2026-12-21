@@ -1,3 +1,4 @@
+import { VerificationBadge } from "../components/VerificationBadge";
 import React, { useState } from "react";
 import * as ImagePicker from "expo-image-picker";
 import {
@@ -398,9 +399,7 @@ export function MyProfile() {
               {displayName}
               {age ? `, ${age}` : ""}
             </Text>
-            {user?.identityVerified && (
-              <Ionicons name="checkmark-circle" color="#5EC2FF" size={22} />
-            )}
+            <VerificationBadge identityVerified={user?.identityVerified} photoMatched={user?.photoMatched} />
           </View>
           {!!occupation && <Text style={styles.heroSub}>{occupation}</Text>}
           <View style={[styles.row, { gap: 4, marginTop: 4 }]}>

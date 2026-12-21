@@ -37,7 +37,7 @@ import {
   text,
   useKeyboardVisible,
 } from "../components/ui";
-import { api } from "../services/api";
+import { api, ApiError } from "../services/api";
 import {
   attachmentLabel,
   formatChatTime,
@@ -270,30 +270,31 @@ export default function PlanGroupChat() {
       ].sort((a, b) => a.sequence - b.sequence),
     [visibleOlder, data?.messages],
   );
+  useEffect(() => { lastMarked.current = 0; }, [id]);
   useEffect(() => {
-    if (!active || !data || data.lastSequence <= lastMarked.current) return;
-    const throughSequence = data.lastSequence;
+    const throughSequence = data?.lastSequence ?? 0;
+    if (!active || throughSequence <= Math.max(lastMarked.current, data?.lastReadSequence ?? 0)) return;
     let cancelled = false;
-    void api(`/plan-groups/${id}/read`, {
-      method: "POST",
-      body: JSON.stringify({ throughSequence }),
-    })
-      .then(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const markRead = () => {
+      void api(`/plan-groups/${id}/read`, {
+        method: "POST",
+        body: JSON.stringify({ throughSequence }),
+      }).then(() => {
         if (cancelled) return;
-        lastMarked.current = throughSequence;
+        lastMarked.current = Math.max(lastMarked.current, throughSequence);
         client.setQueryData<PlanGroupSummary[]>(["plan-groups"], (groups) =>
-          groups?.map((group) =>
-            group.id === id
-              ? { ...group, unread: 0, lastReadSequence: throughSequence }
-              : group,
-          ),
+          groups?.map((group) => group.id === id
+            ? { ...group, unread: group.lastSequence <= throughSequence ? 0 : group.unread, lastReadSequence: Math.max(group.lastReadSequence, throughSequence) }
+            : group),
         );
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
+      }).catch(() => {
+        if (!cancelled) retryTimer = setTimeout(markRead, 60000);
+      });
     };
-  }, [active, data, id, client]);
+    markRead();
+    return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer); };
+  }, [active, data?.lastSequence, data?.lastReadSequence, id, client]);
   async function send() {
     const body = draft.trim();
     const file = picker.pending;
@@ -426,7 +427,8 @@ export default function PlanGroupChat() {
       setLoadingOlder(false);
     }
   }
-  if (!data || query.isError)
+  const accessDenied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
+  if (!data || accessDenied)
     return (
       <Screen>
         <Header title="Plan group" back />
@@ -814,6 +816,7 @@ export default function PlanGroupChat() {
             {outbox.items.filter((item) => !messages.some((message) => message.clientId === item.id)).map((item) => <View key={item.id} style={{maxWidth:"88%",alignSelf:"flex-end",gap:4}}><View style={{padding:14,borderRadius:18,borderBottomRightRadius:4,backgroundColor:c.coralBright}}><Text style={[text.body,{color:c.white}]}>{item.text}</Text></View><Text style={[text.muted,{fontSize:10,alignSelf:"flex-end"}]}>{item.status === "failed" ? "Could not send" : "Waiting to send"}</Text>{item.status === "failed" && <View style={{flexDirection:"row",gap:12,justifyContent:"flex-end"}}><Pressable onPress={()=>void outbox.retry(item.id)}><Text style={text.label}>Retry</Text></Pressable><Pressable onPress={()=>void outbox.discard(item.id)}><Text style={text.label}>Remove</Text></Pressable></View>}</View>)}
           </ScrollView>
         </ChatBackground>
+        {query.isError && data ? <View style={{ paddingHorizontal: 16 }}><Notice>Could not refresh messages. Showing the last available conversation.</Notice></View> : null}
         {outbox.error ? <View style={{ paddingHorizontal: 16 }}><Notice>Could not load queued messages. Check device storage and retry.</Notice></View> : null}
         {!!error && (
           <View style={{ paddingHorizontal: 16 }}>

@@ -102,6 +102,7 @@ export function AirportPerson({ id }: { id: string }) {
           name: p.name,
           age: p.age,
           verified: p.identityVerified,
+          photoMatched: p.photoMatched,
           occupation: p.occupation,
           location: p.city,
           bio: p.bio,

@@ -1,3 +1,4 @@
+import { VerificationBadge } from "../components/VerificationBadge";
 import React, { useRef, useState, type ReactNode } from "react";
 import {
   Pressable,
@@ -215,9 +216,7 @@ export function MemberProfileView({
               {p.name}
               {p.age ? `, ${p.age}` : ""}
             </Text>
-            {p.verified && (
-              <Ionicons name="checkmark-circle" color="#5EC2FF" size={22} />
-            )}
+            <VerificationBadge identityVerified={p.verified} photoMatched={p.photoMatched} />
           </View>
           {!!p.occupation && <Text style={styles.sub}>{p.occupation}</Text>}
           {!!(p.location || p.distance) && (
@@ -234,8 +233,9 @@ export function MemberProfileView({
       <View style={styles.sheet}>
         {p.photoMatched && (
           <Text style={text.muted}>
-            Photo matched · The main photo matched a submitted photo. Identity
-            and liveness are not verified.
+            {p.verified
+              ? "Photo matched - The main photo matched a submitted photo."
+              : "Photo matched - The main photo matched a submitted photo. Identity and liveness are not verified."}
           </Text>
         )}
         {(!!intent || mutual || !!p.mutualMatch) && (

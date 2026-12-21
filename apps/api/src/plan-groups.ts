@@ -188,7 +188,7 @@ export function planGroupsRouter() {
   });
   router.use(authenticate, requireReady);
   router.use((req, res, next) => {
-    if (!["GET", "HEAD", "OPTIONS"].includes(req.method))
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !/^\/[^/]+\/read\/?$/.test(req.path))
       res.on("finish", () => {
         const id = req.path.split("/")[1];
         if (res.statusCode < 400 && mongoose.isObjectIdOrHexString(id))
@@ -727,17 +727,12 @@ export function planGroupsRouter() {
       .strict()
       .parse(req.body);
     const access = await authorisePlanGroup(req.userId!, req.params.id);
-    await PlanGroupMember.updateOne(
-      { _id: access.member._id },
-      {
-        $max: {
-          lastReadSequence: Math.min(
-            throughSequence,
-            access.group.lastSequence,
-          ),
-        },
-      },
+    const targetSequence = Math.min(throughSequence, access.group.lastSequence);
+    const result = await PlanGroupMember.updateOne(
+      { _id: access.member._id, lastReadSequence: { $lt: targetSequence } },
+      { $max: { lastReadSequence: targetSequence } },
     );
+    if (result.modifiedCount > 0) communityEvents.emit("group-changed", req.params.id);
     res.status(204).end();
   });
   return router;

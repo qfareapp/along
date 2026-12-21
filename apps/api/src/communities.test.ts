@@ -170,6 +170,10 @@ test("messages are idempotent, paginated, readable and support replies/reactions
   const first = await post(`/communities/${community}/messages`, input);
   const again = await post(`/communities/${community}/messages`, input);
   assert.equal(first.body.data.id, again.body.data.id);
+  const senderView = await get(`/communities/${community}/messages`);
+  assert.equal(senderView.body.data.items.find((item: { id: string }) => item.id === first.body.data.id).clientId, input.clientId);
+  const recipientView = await get(`/communities/${community}/messages`, 1);
+  assert.equal(recipientView.body.data.items.find((item: { id: string }) => item.id === first.body.data.id).clientId, undefined);
   await send("Sounds good", 1, { replyTo: first.body.data.id });
   assert.equal(
     (

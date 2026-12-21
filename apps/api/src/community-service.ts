@@ -270,6 +270,7 @@ export async function communityMessages(
           : row.text,
       deleted: !!row.deletedAt || !names.has(String(row.sender)),
       own: String(row.sender) === userId,
+      ...(String(row.sender) === userId ? { clientId: row.clientId } : {}),
       sender: {
         id: String(row.sender),
         name: names.get(String(row.sender)) ?? "Former member",

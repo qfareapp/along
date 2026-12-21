@@ -1,3 +1,4 @@
+import { VerificationBadge } from "./VerificationBadge";
 import React, {
   useCallback,
   useEffect,
@@ -433,13 +434,7 @@ export function ProfileCard({
                   >
                     {member.name}, {member.age}
                   </Text>
-                  {member.identityVerified && (
-                    <Ionicons
-                      name="checkmark-circle"
-                      color="#26A4F7"
-                      size={21}
-                    />
-                  )}
+                  <VerificationBadge identityVerified={member.identityVerified} photoMatched={member.photoMatched} color="#26A4F7" size={21} />
                 </View>
                 <Text style={{ color: "white", fontSize: 13 }}>
                   {[member.occupation, member.city].filter(Boolean).join(" · ")}

@@ -7,7 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { io } from "socket.io-client";
-import { api, apiBaseUrl, demoMode, getAccessToken } from "./api";
+import { api, ApiError, apiBaseUrl, demoMode, getAccessToken } from "./api";
 import { useCompletion } from "./onboarding";
 export type Community = {
   id: string;
@@ -29,6 +29,7 @@ export type Community = {
 };
 export type CommunityMessage = {
   id: string;
+  clientId?: string;
   sequence: number;
   text: string;
   deleted: boolean;
@@ -70,7 +71,7 @@ export function useCommunity(id: string) {
     enabled: !!id && !demoMode,
     queryFn: () => api<Community>(`/communities/${id}`),
     retry: false,
-    refetchInterval: 10000,
+    refetchInterval: 30000,
   });
 }
 export function useCommunityLive(id: string, enabled: boolean) {
@@ -92,12 +93,19 @@ export function useCommunityLive(id: string, enabled: boolean) {
         auth: async (callback) => callback({ token: await getAccessToken() }),
       },
     );
+    let changeTimer: ReturnType<typeof setTimeout> | undefined;
     const changed = () => {
+      if (changeTimer) return;
+      const states = [client.getQueryState(["community", id]), client.getQueryState(["community-messages", id])];
+      const delay = Math.max(500, ...states.map((state) => state?.error instanceof ApiError && state.error.status === 429 ? 60000 - (Date.now() - state.errorUpdatedAt) : 0));
+      changeTimer = setTimeout(() => {
+      changeTimer = undefined;
       void client.invalidateQueries({ queryKey: ["community", id] });
       void client.invalidateQueries({ queryKey: ["community-messages", id] });
       void client.invalidateQueries({ queryKey: ["community-members", id] });
       void client.invalidateQueries({ queryKey: ["community-plans", id] });
       void client.invalidateQueries({ queryKey: ["community-notices"] });
+      }, delay);
     };
     socket.on("connect", () => {
       socket.emit("community:subscribe", { communityId: id });
@@ -110,6 +118,7 @@ export function useCommunityLive(id: string, enabled: boolean) {
     }, 15000);
     socket.on("community:access-revoked", () => {
       client.removeQueries({ queryKey: ["community-messages", id] });
+      client.setQueryData<Community>(["community", id], (current) => current ? { ...current, joined: false } : current);
       changed();
       socket.disconnect();
     });
@@ -125,6 +134,7 @@ export function useCommunityLive(id: string, enabled: boolean) {
     });
     return () => {
       clearInterval(retry);
+      if (changeTimer) clearTimeout(changeTimer);
       sub.remove();
       socket.disconnect();
     };
@@ -143,9 +153,16 @@ export function useEventGroupLive(id: string, enabled: boolean) {
         auth: async (callback) => callback({ token: await getAccessToken() }),
       },
     );
+    let changeTimer: ReturnType<typeof setTimeout> | undefined;
     const changed = () => {
+      if (changeTimer) return;
+      const state = client.getQueryState(["plan-group", id]);
+      const delay = state?.error instanceof ApiError && state.error.status === 429 ? Math.max(500, 60000 - (Date.now() - state.errorUpdatedAt)) : 500;
+      changeTimer = setTimeout(() => {
+      changeTimer = undefined;
       void client.invalidateQueries({ queryKey: ["plan-group", id] });
       void client.invalidateQueries({ queryKey: ["plan-groups"] });
+      }, delay);
     };
     socket.on("connect", () => {
       setConnected(false);
@@ -156,10 +173,12 @@ export function useEventGroupLive(id: string, enabled: boolean) {
     socket.on("disconnect", () => setConnected(false));
     socket.on("connect_error", () => setConnected(false));
     socket.on("event:changed", changed);
+    let revoked = false;
     const retry = setInterval(() => {
-      if (!socket.connected) socket.connect();
+      if (!revoked && !socket.connected) socket.connect();
     }, 15000);
     socket.on("event:access-revoked", () => {
+      revoked = true;
       setConnected(false);
       client.removeQueries({ queryKey: ["plan-group", id] });
       changed();
@@ -167,6 +186,7 @@ export function useEventGroupLive(id: string, enabled: boolean) {
     });
     return () => {
       clearInterval(retry);
+      if (changeTimer) clearTimeout(changeTimer);
       socket.disconnect();
     };
   }, [client, enabled, id]);

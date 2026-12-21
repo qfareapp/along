@@ -46,7 +46,7 @@ import {
   useKeyboardVisible,
 } from "../components/ui";
 import { colors as c } from "../theme";
-import { api } from "../services/api";
+import { api, ApiError } from "../services/api";
 import { useCurrentAccount } from "../services/account";
 import { formatChatTime } from "../services/chat";
 import {
@@ -798,7 +798,8 @@ export function CommunityScreen() {
     [leave, setLeave] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const focused = useCommunityLive(id, !!query.data?.joined && !query.isError);
+  const accessDenied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
+  const focused = useCommunityLive(id, !!query.data?.joined && !accessDenied);
   async function act(action: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
@@ -815,7 +816,7 @@ export function CommunityScreen() {
     }
   }
   const community = query.data;
-  if (!community || query.error)
+  if (!community || accessDenied)
     return (
       <Screen>
         <Header back title="Community" />
@@ -871,9 +872,10 @@ export function CommunityScreen() {
           style={rules ? s.headerActionActive : undefined}
         />
       </View>
-      {(!!error || community.joined) && (
+      {(!!error || !!query.error || community.joined) && (
         <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
           {!!error && <Notice>{error}</Notice>}
+          {query.error && <Notice>Could not refresh the group. Showing the last available information.</Notice>}
           {community.joined && (
             <Segmented
               value={tab}
@@ -1172,7 +1174,7 @@ function CommunityChat({
       ),
     getNextPageParam: (p) => p.nextBefore ?? undefined,
     retry: false,
-    refetchInterval: focused ? 15000 : false,
+    refetchInterval: (state) => !focused ? false : state.state.error instanceof ApiError && state.state.error.status === 429 ? 60000 : 30000,
   });
   const [draft, setDraft] = useState(""),
     [replyTo, setReplyTo] = useState<CommunityMessage | null>(null),
@@ -1181,16 +1183,59 @@ function CommunityChat({
     [report, setReport] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const pending = useRef<{
+  type PendingCommunityMessage = {
+    clientId: string;
     text: string;
     replyTo?: string;
-    clientId: string;
-  } | null>(null);
-  const list = useRef<FlatList<CommunityMessage>>(null);
-  const items = query.isError
-    ? []
-    : [...(query.data?.pages ?? [])].reverse().flatMap((p) => p.items);
-  const last = items.at(-1)?.sequence ?? 0;
+    reply: CommunityMessage["reply"];
+    createdAt: string;
+    status: "sending" | "sent" | "failed";
+    serverId?: string;
+  };
+  const [pendingMessages, setPendingMessages] = useState<PendingCommunityMessage[]>([]);
+  const inFlight = useRef(new Set<string>());
+  type DisplayCommunityMessage = CommunityMessage & { pendingClientId?: string; pendingStatus?: PendingCommunityMessage["status"] };
+  const list = useRef<FlatList<DisplayCommunityMessage>>(null);
+  const accessDenied = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status);
+  const serverItems = accessDenied ? [] : [...(query.data?.pages ?? [])].reverse().flatMap((p) => p.items);
+  const serverIds = new Set(serverItems.map((item) => item.id));
+  const serverClientIds = new Set(serverItems.map((item) => item.clientId).filter(Boolean));
+  const pendingVisible = accessDenied ? [] : pendingMessages.filter((item) => !serverClientIds.has(item.clientId) && (!item.serverId || !serverIds.has(item.serverId)));
+  const items: DisplayCommunityMessage[] = [
+    ...serverItems,
+    ...pendingVisible.map((item) => ({
+      id: item.serverId ?? item.clientId,
+      sequence: 0,
+      text: item.text,
+      deleted: false,
+      own: true,
+      pinned: false,
+      createdAt: item.createdAt,
+      sender: { id: "", name: "You" },
+      reply: item.reply,
+      reactions: [],
+      pendingClientId: item.clientId,
+      pendingStatus: item.status,
+    })),
+  ];
+  const last = serverItems.at(-1)?.sequence ?? 0;
+  useEffect(() => client.getQueryCache().subscribe((event) => {
+    const key = event.query.queryKey;
+    if (key[0] !== "community-messages" || key[1] !== id || key[2] !== community.visibilityKey) return;
+    const state = client.getQueryState(["community-messages", id, community.visibilityKey]);
+    if (state?.error instanceof ApiError && [401, 403, 404].includes(state.error.status)) {
+      setPendingMessages([]);
+      return;
+    }
+    const data = client.getQueryData<{ pages: { items: CommunityMessage[] }[] }>(["community-messages", id, community.visibilityKey]);
+    const messages = data?.pages.flatMap((page) => page.items) ?? [];
+    const ids = new Set(messages.map((item) => item.id));
+    const clientIds = new Set(messages.map((item) => item.clientId).filter(Boolean));
+    setPendingMessages((current) => {
+      const next = current.filter((item) => !clientIds.has(item.clientId) && (!item.serverId || !ids.has(item.serverId)));
+      return next.length === current.length ? current : next;
+    });
+  }), [client, id, community.visibilityKey]);
   useEffect(() => {
     if (focused && last)
       void communityWrite(`/${id}/read`, { sequence: last }).catch(() => {});
@@ -1211,25 +1256,42 @@ function CommunityChat({
       setBusy(false);
     }
   }
-  async function send() {
-    if (!draft.trim() || busy) return;
-    if (
-      !pending.current ||
-      pending.current.text !== draft.trim() ||
-      pending.current.replyTo !== replyTo?.id
-    )
-      pending.current = {
-        text: draft.trim(),
-        clientId: `msg_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        ...(replyTo ? { replyTo: replyTo.id } : {}),
-      };
-    await action(async () => {
-      await communityWrite(`/${id}/messages`, pending.current);
-      pending.current = null;
-      setDraft("");
-      setReplyTo(null);
-      setTimeout(() => list.current?.scrollToEnd({ animated: true }), 200);
-    });
+  async function deliver(message: PendingCommunityMessage) {
+    if (inFlight.current.has(message.clientId)) return;
+    inFlight.current.add(message.clientId);
+    setPendingMessages((current) => current.map((item) => item.clientId === message.clientId ? { ...item, status: "sending" } : item));
+    try {
+      const result = await communityWrite<{ id: string }>(`/${id}/messages`, {
+        text: message.text,
+        clientId: message.clientId,
+        ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+      });
+      setPendingMessages((current) => current.map((item) => item.clientId === message.clientId ? { ...item, status: "sent", serverId: result.id } : item));
+      void client.invalidateQueries({ queryKey: ["community-messages", id] });
+    } catch (e) {
+      setPendingMessages((current) => current.map((item) => item.clientId === message.clientId ? { ...item, status: "failed" } : item));
+      setError(e instanceof Error ? e.message : "Could not send your message.");
+    } finally {
+      inFlight.current.delete(message.clientId);
+    }
+  }
+  function send() {
+    const messageText = draft.trim();
+    if (!messageText || busy || accessDenied) return;
+    const message: PendingCommunityMessage = {
+      text: messageText,
+      clientId: `msg_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      ...(replyTo ? { replyTo: replyTo.id } : {}),
+      reply: replyTo ? { name: replyTo.sender.name, text: replyTo.text.slice(0, 150) } : null,
+      createdAt: new Date().toISOString(),
+      status: "sending",
+    };
+    setError("");
+    setDraft("");
+    setReplyTo(null);
+    setPendingMessages((current) => [...current, message]);
+    void deliver(message);
+    setTimeout(() => list.current?.scrollToEnd({ animated: true }), 100);
   }
   const closeSheet = () => {
     setSelected(null);
@@ -1332,7 +1394,7 @@ function CommunityChat({
                   accessibilityRole="button"
                   accessibilityLabel={`Message from ${item.sender.name}. ${item.text}. Tap for actions.`}
                   accessibilityHint={item.deleted ? undefined : "Opens actions"}
-                  disabled={item.deleted}
+                  disabled={item.deleted || !!item.pendingClientId}
                   onPress={() => {
                     setSelected(item);
                     setReport(false);
@@ -1419,7 +1481,8 @@ function CommunityChat({
                       </Text>
                     </View>
                   ))}
-                  <Text style={s.time}>{formatChatTime(item.createdAt)}</Text>
+                  <Text style={s.time}>{item.pendingStatus === "sending" ? "Sending?" : item.pendingStatus === "failed" ? "Not sent" : formatChatTime(item.createdAt)}</Text>
+                  {item.pendingStatus === "failed" && <Pressable accessibilityRole="button" onPress={() => { const message = pendingMessages.find((entry) => entry.clientId === item.pendingClientId); if (message) void deliver(message); }}><Text style={s.senderName}>Retry</Text></Pressable>}
                 </View>
               </View>
             </View>
@@ -1469,7 +1532,7 @@ function CommunityChat({
             />
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={busy ? "Sending" : "Send message"}
+              accessibilityLabel="Send message"
               disabled={!draft.trim() || busy}
               onPress={() => void send()}
               style={[
@@ -1477,11 +1540,7 @@ function CommunityChat({
                 { backgroundColor: draft.trim() ? c.coralBright : "#DDCFC3" },
               ]}
             >
-              {busy && !selected ? (
-                <ActivityIndicator color={c.white} size="small" />
-              ) : (
-                <Ionicons name="send" size={19} color={c.white} />
-              )}
+              <Ionicons name="send" size={19} color={c.white} />
             </Pressable>
           </View>
         ) : account.isPending ? (

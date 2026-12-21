@@ -430,6 +430,24 @@ test("group creation racing an acceptance still includes the newly selected user
   );
   assert.equal((await get(`/${created.body.data.id}`, 2)).status, 200);
 });
+test("read receipts broadcast only when the read position advances", async () => {
+  await selected();
+  const id = await group();
+  await send(id, 1);
+  const { communityEvents } = await import("./community-service.js");
+  let changes = 0;
+  const onChanged = (groupId: string) => { if (groupId === id) changes++; };
+  communityEvents.on("group-changed", onChanged);
+  try {
+    assert.equal((await post(`/${id}/read`, { throughSequence: 2 }, 2)).status, 204);
+    assert.equal(changes, 1);
+    assert.equal((await post(`/${id}/read`, { throughSequence: 2 }, 2)).status, 204);
+    assert.equal(changes, 1);
+  } finally {
+    communityEvents.off("group-changed", onChanged);
+  }
+});
+
 test("unread counts and read positions are per member and cannot skip future messages", async () => {
   await selected();
   const id = await group();

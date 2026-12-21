@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { api, demoMode } from "./api";
+import { api, ApiError, demoMode } from "./api";
 import { useCompletion } from "./onboarding";
 import { useEventGroupLive } from "./communities";
 import type { ChatAttachment } from "./chat";
@@ -58,6 +58,6 @@ export function usePlanGroupThread(id: string, active: boolean) {
     enabled: !demoMode && !!id && active,
     queryFn: () => api<PlanGroupThread>(`/plan-groups/${id}`),
     retry: false,
-    refetchInterval: connected ? 30000 : 4000,
+    refetchInterval: (query) => query.state.error instanceof ApiError && query.state.error.status === 429 ? 60000 : connected ? 30000 : 10000,
   });
 }
