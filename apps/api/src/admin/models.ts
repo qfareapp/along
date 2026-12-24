@@ -15,6 +15,24 @@ export const AdminRole = mongoose.model(
     { timestamps: true },
   ),
 );
+const emailCredential = new Schema({
+  email: { type: String, required: true, unique: true },
+  user: ref("User"),
+  passwordHash: { type: String, required: true, select: false },
+}, { timestamps: true });
+export const AdminEmailCredential = mongoose.model("AdminEmailCredential", emailCredential);
+const emailPasswordChallenge = new Schema({
+  email: { type: String, required: true, unique: true },
+  codeHash: { type: String, required: true, select: false },
+  attempts: { type: Number, required: true, default: 0 },
+  expiresAt: { type: Date, required: true },
+  requestedAt: { type: Date, required: true },
+  windowStartedAt: { type: Date, required: true },
+  sendCount: { type: Number, required: true },
+  cleanupAt: { type: Date, required: true },
+}, { timestamps: true });
+emailPasswordChallenge.index({ cleanupAt: 1 }, { expireAfterSeconds: 0 });
+export const AdminEmailPasswordChallenge = mongoose.model("AdminEmailPasswordChallenge", emailPasswordChallenge);
 const session = new Schema(
   {
     user: ref("User"),

@@ -4,16 +4,16 @@ import * as OTPAuth from "otpauth";
 import { User } from "../models.js";
 import { config } from "../config.js";
 import { digest } from "../auth.js";
-import { AdminRole, AdminSession, AuditLog } from "./models.js";
+import { AdminEmailCredential, AdminRole, AdminSession, AuditLog } from "./models.js";
 import type { Permission } from "./permissions.js";
 
 export const adminCookie = "along_admin";
-export function environmentCredentialVersion() {
+export function environmentCredentialVersion(passwordHash?: string) {
   return crypto
     .createHmac("sha256", config.JWT_SECRET!)
     .update(config.ADMIN_EMAIL!)
     .update("\0")
-    .update(config.ADMIN_PASSWORD!)
+    .update(passwordHash ? `email-password:${passwordHash}` : config.ADMIN_PASSWORD!)
     .digest("hex");
 }
 export const fail = (status: number, message: string) =>
@@ -126,10 +126,13 @@ export async function adminAuth(
     lastSeenAt: { $gt: new Date(Date.now() - 30 * 60000) },
   });
   if (!session) throw fail(401, "Your session has expired. Sign in again.");
+  const emailCredential = config.ADMIN_AUTH_MODE === "env"
+    ? await AdminEmailCredential.findOne({ email: config.ADMIN_EMAIL }).select("+passwordHash").lean()
+    : null;
   if (
     (session.authMode ?? "mfa") !== config.ADMIN_AUTH_MODE ||
     (config.ADMIN_AUTH_MODE === "env" &&
-      !same(session.credentialVersion ?? "", environmentCredentialVersion()))
+      !same(session.credentialVersion ?? "", environmentCredentialVersion(emailCredential?.passwordHash)))
   )
     throw fail(401, "Login settings changed. Sign in again.");
   const user = await User.findOne({
@@ -139,6 +142,8 @@ export async function adminAuth(
   });
   const role = user && (await AdminRole.findOne({ slug: user.adminRole }));
   if (!user || !role) throw fail(401, "Administrative access is unavailable.");
+  if (emailCredential && String(emailCredential.user) !== String(user._id))
+    throw fail(401, "Administrative access is unavailable.");
   if (config.ADMIN_AUTH_MODE === "env" && user.email !== config.ADMIN_EMAIL)
     throw fail(401, "Login settings changed. Sign in again.");
   req.admin = {

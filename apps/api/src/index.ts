@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { ClientDiagnostic, operationalAlert } from "./observability.js";
 import { EmailLoginChallenge } from "./email-login-models.js";
 import { runtimeStatus } from "./runtime-status.js";
+import { AdminEmailCredential, AdminEmailPasswordChallenge } from "./admin/models.js";
 import { MarketingApplication, MarketingCreator, MarketingCollaboration, MarketingLink, MarketingClick, MarketingSettings } from "./admin/marketing-models.js";
 import {
   User,
@@ -79,6 +80,8 @@ async function connectDatabase() {
         AccountDeletion.init(),
         ClientDiagnostic.init(),
         EmailLoginChallenge.init(),
+        AdminEmailCredential.init(),
+        AdminEmailPasswordChallenge.init(),
         MarketingApplication.init(),
         MarketingCreator.init(),
         MarketingCollaboration.init(),

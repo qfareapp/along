@@ -31,6 +31,7 @@ import { queueAsset } from "../account-deletion.js";
 import { digest } from "../auth.js";
 import {
   AdminRole,
+  AdminEmailCredential,
   AdminSession,
   AuditLog,
   Verification,
@@ -56,6 +57,7 @@ import { socialAdminRouter } from "./social.js";
 import { playAdminRouter } from "./play.js";
 import { airportAdminRouter } from "./airports.js";
 import { communityAdminRouter } from "./communities.js";
+import { adminEmailPasswordRouter } from "./email-password.js";
 import { marketingAdminRouter } from "./marketing.js";
 import { config } from "../config.js";
 import { ExperienceBanner, ExperienceBranch, ExperienceBranchStaff, ExperienceOffer, ExperienceEvent, ExperienceMedia, ExperienceEventSubmission } from "../experience-models.js";
@@ -131,6 +133,7 @@ export function adminRouter() {
       },
     }),
   );
+  router.use("/auth/email-password", adminEmailPasswordRouter());
   router.post(
     "/auth/login",
     requireOrigin,
@@ -155,10 +158,15 @@ export function adminRouter() {
       );
       const fallback =
         "$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxbzIhq75YQds5lzR2yVw0qcD1m";
+      const emailCredential = environmentMode
+        ? await AdminEmailCredential.findOne({ email: config.ADMIN_EMAIL }).select("+passwordHash").lean()
+        : null;
       const passwordOk = environmentMode
-        ? matchesEnvironmentCredentials(body.email, body.password)
+        ? emailCredential
+          ? body.email === config.ADMIN_EMAIL && !!user && String(emailCredential.user) === String(user._id) && await bcrypt.compare(body.password, emailCredential.passwordHash)
+          : !(config.ADMIN_EMAIL_PASSWORD_ENABLED && (config.ADMIN_EMAIL_PASSWORD_TARGET ?? config.ADMIN_EMAIL) === config.ADMIN_EMAIL) && matchesEnvironmentCredentials(body.email, body.password)
         : await bcrypt.compare(body.password, user?.passwordHash ?? fallback);
-      if (environmentMode && passwordOk && !user)
+      if (environmentMode && passwordOk && !user && !emailCredential)
         user = await ensureEnvironmentAdmin();
       const allowed =
         user?.status === "active" &&
@@ -229,7 +237,7 @@ export function adminRouter() {
         user: user._id,
         authMode: config.ADMIN_AUTH_MODE,
         ...(environmentMode
-          ? { credentialVersion: environmentCredentialVersion() }
+          ? { credentialVersion: environmentCredentialVersion(emailCredential?.passwordHash) }
           : {}),
         tokenHash: digest(token),
         csrf,

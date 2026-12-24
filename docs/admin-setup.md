@@ -21,6 +21,21 @@ Changing credentials requires restarting the API and invalidates previously issu
 
 For production, keep `NODE_ENV=production`, `ADMIN_AUTH_MODE=env`, and set `ADMIN_ORIGIN` to the exact Vercel production origin. Keep the existing `MONGODB_URI` and `JWT_SECRET`. The first successful login creates the dedicated admin if needed; no bootstrap or authenticator code is required. Changing `ADMIN_PASSWORD` in Render and redeploying invalidates existing environment-login sessions. An existing MFA admin with the configured email can use the environment credentials after switching modes. Existing MFA sessions are invalidated. To opt into authenticator login again, set `ADMIN_AUTH_MODE=mfa` and use an MFA-provisioned account with its original encryption key.
 
+## Staged admin email password setup
+
+The optional email password flow is disabled by default. It verifies access to the configured target mailbox, then stores a separate bcrypt-hashed administrator password. A code is valid for ten minutes, usable once, and limited to five guesses; requests have a one-minute cooldown and a five-per-hour mailbox limit. A successful reset revokes sessions for that admin. This email code sets or resets the password; it is not a second factor during sign-in.
+
+For a staged change of administrator email, first verify production SMTP delivery is working and that the approved `EMAIL_FROM` sender is configured. Deploy the API and admin code before enabling the feature. In the Render API environment, leave the current `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_AUTH_MODE`, `JWT_SECRET`, and other secrets unchanged; set:
+
+```dotenv
+ADMIN_EMAIL_PASSWORD_ENABLED=true
+ADMIN_EMAIL_PASSWORD_TARGET=along.social@gmail.com
+```
+
+After the API redeploys, open the admin login page and choose **Set or reset admin password by email**. Enter the target address, request the code, and enter it with a new password. Do not send the code or password to anyone. While the target differs from `ADMIN_EMAIL`, the previous admin continues to sign in as before. If the target is the current `ADMIN_EMAIL` and no email password has been set yet, enabling this feature blocks legacy password login until the email password is set; verify SMTP delivery before enabling it. A regular mobile member account will never be promoted; an address already belonging to one is rejected and requires a different dedicated administrator address.
+
+Only after setup succeeds, change `ADMIN_EMAIL` on Render to the verified target address and redeploy, then test sign-in. This change ends access for the previously configured administrator, though it does not delete that account. Keep the previous configuration available for recovery while testing. `ADMIN_PASSWORD` remains required by the existing env-mode configuration, but once an email password is set for an address it cannot be used as a fallback for that address. Once cutover is confirmed, the target can be left as configured for email recovery, or removed so recovery targets `ADMIN_EMAIL`. Switching `ADMIN_EMAIL_PASSWORD_ENABLED` off disables email recovery but does not revert an email-set password to the environment password.
+
 ## Optional temporary database with MFA
 
 Dependencies are installed. On a fresh checkout first run `npm ci`, `npm --prefix apps/api ci`, `npm --prefix apps/mobile ci` and `npm --prefix apps/admin ci` from the repository root.

@@ -49,6 +49,8 @@ const schema = z.object({
   CORS_ORIGINS: z.string().default("http://localhost:8081"),
   ADMIN_ORIGIN: z.url().default("http://localhost:3000"),
   ADMIN_AUTH_MODE: z.enum(["mfa", "env"]).default("mfa"),
+  ADMIN_EMAIL_PASSWORD_ENABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  ADMIN_EMAIL_PASSWORD_TARGET: z.preprocess(v => v === "" ? undefined : v, z.email().transform(v => v.toLowerCase()).optional()),
   ADMIN_EMAIL: z
     .email()
     .transform((value) => value.toLowerCase())

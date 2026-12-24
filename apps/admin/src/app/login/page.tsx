@@ -190,6 +190,11 @@ export default function Login() {
               Recover admin access
             </Link>
           )}
+          {authConfig.data?.mode === "env" && (
+            <Link href="/email-password" className="mt-4 block text-center text-xs text-primary underline underline-offset-4">
+              Set or reset admin password by email
+            </Link>
+          )}
           <div className="mt-12 border-t border-border pt-6 text-center text-[10px] leading-5 text-muted-foreground">
             Administrative actions are recorded in the audit trail.
             <br />
