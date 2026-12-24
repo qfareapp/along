@@ -24,7 +24,7 @@ let sent: { email: string; code: string }[] = [];
 const api = createApp();
 const origin = "http://localhost:3000";
 const email = "otp-admin@example.test";
-const pw = "A-unique-admin-password-2026";
+const pw = "TestPass1!";
 const recoveryApp = () => {
  const app = express(); app.use(express.json());
  app.use("/auth/email-password", adminEmailPasswordRouter(async (address, code) => { sent.push({email:address,code}); }));
@@ -51,7 +51,7 @@ test("configured address receives a limited single-use code and sets a strong pa
  assert.equal((await send("request",{email})).status,200); assert.equal(sent.length,1);
  assert.equal(sent[0].email,email); assert.match(sent[0].code,/^\d{8}$/);
  assert.equal((await send("request",{email})).status,429);
- assert.equal((await send("reset",{email,code:sent[0].code,password:"short"})).status,400);
+ assert.equal((await send("reset",{email,code:sent[0].code,password:"123456789"})).status,400);
  const wrong=sent[0].code === "00000000" ? "00000001" : "00000000";
  assert.equal((await send("reset",{email,code:wrong,password:pw})).status,400);
  const response=await send("reset",{email,code:sent[0].code,password:pw});

@@ -61,7 +61,7 @@ export function adminEmailPasswordRouter(send: SendCode = sendCode) {
     enabled();
     const { email, code, password } = z.object({
       email: emailInput, code: z.string().trim().regex(/^\d{8}$/),
-      password: z.string().min(16).max(72).refine(v => Buffer.byteLength(v, "utf8") <= 72, "Password must be at most 72 bytes."),
+      password: z.string().min(10).max(72).refine(v => Buffer.byteLength(v, "utf8") <= 72, "Password must be at most 72 bytes."),
     }).strict().parse(req.body);
     if (email !== (config.ADMIN_EMAIL_PASSWORD_TARGET ?? config.ADMIN_EMAIL)) throw invalid();
     const expected = codeHash(email, code);
