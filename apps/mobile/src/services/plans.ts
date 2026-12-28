@@ -30,6 +30,8 @@ export type PlanRecord = {
   title: string;
   category: string;
   zone: string;
+  hasVenue?: boolean;
+  hasCommuteOrigin?: boolean;
   highlight: string;
   description?: string;
   startsAt: string;
@@ -78,6 +80,7 @@ export type PlanAudience = {
   gender: "male" | "female" | "both";
   maxDistanceKm: number | null;
   distanceUnit: "km" | "mi";
+  distanceSource?: "user" | "venue";
 };
 type PlanPage = {
   items: PlanRecord[];

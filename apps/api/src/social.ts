@@ -5,6 +5,7 @@ import { enqueuePush } from "./push.js";
 import mongoose from "mongoose";
 import multer from "multer";
 import { moderateImage } from "./image-moderation.js";
+import { officialAuthorId } from "./official-account.js";
 import { config } from "./config.js";
 import { requireVerifiedIdentity } from "./identity-required.js";
 import { compressPhoto, MAX_MOMENT_PHOTO_BYTES } from "./compress-photo.js";
@@ -31,7 +32,6 @@ import {
   User,
 } from "./models.js";
 import { pairKey } from "./chat.js";
-import { compatibleProfiles } from "./discovery.js";
 import {
   SocialMoment,
   SocialSettings,
@@ -92,25 +92,12 @@ export async function socialScope(userId: string, includePlanAuthors = false) {
     includePlanAuthors && readyIds.has(userId) && settings.enabled
       ? [...readyIds].filter((u) => u !== userId && !blocked.has(u))
       : [];
-  let discoverCandidates: string[] = [];
-  if (readyIds.has(userId) && settings.enabled) {
-    const { viewer, mutualFilter } = await compatibleProfiles(userId);
-    const radius = viewer.preferences?.maxDistanceKm;
-    const coordinates = viewer.approximateLocation?.coordinates;
-    if (radius == null || coordinates?.length === 2) {
-      const location =
-        radius != null && coordinates
-          ? {
-              approximateLocation: {
-                $geoWithin: { $centerSphere: [coordinates, radius / 6378.1] },
-              },
-            }
-          : { city: viewer.city };
-      discoverCandidates = (
-        await Profile.find({ ...mutualFilter, ...location }).distinct("user")
-      ).map(String);
-    }
-  }
+  // Discover is unfiltered: every ready member who hasn't blocked (or been
+  // blocked by) the viewer, regardless of age, gender, distance or city.
+  const discoverCandidates =
+    readyIds.has(userId) && settings.enabled
+      ? [...readyIds].filter((u) => u !== userId && !blocked.has(u))
+      : [];
   const theirSettings = await SocialSettings.find({
     user: {
       $in: [
@@ -149,6 +136,7 @@ const audienceMembers = (scope: Scope, moment: Moment) =>
 function permits(scope: Scope, moment: Moment) {
   const author = String(moment.author);
   if (author === scope.userId) return true;
+  if (moment.official) return true;
   if (moment.audience === "only_me") return false;
   if (
     includes(moment.excluded, scope.userId) ||
@@ -203,6 +191,8 @@ async function visibleFilter(
     expiresAt: { $gt: new Date() },
     $or: [
       { author: id(scope.userId) },
+      // Official Along announcements reach every member.
+      { official: true },
       {
         author: { $in: authors.map((value) => id(value)) },
         excluded: { $ne: id(scope.userId) },
@@ -291,6 +281,8 @@ async function cards(userId: string, moments: Moment[]) {
             ),
           ) ?? null,
     },
+    official: m.official === true,
+    cta: m.official && m.cta ? { label: m.cta.label, target: m.cta.target } : undefined,
     type: m.type,
     text: m.text,
     caption: m.caption,
@@ -735,6 +727,8 @@ export function socialRouter() {
         .sort(
           (a, b) =>
             Number(b.own) - Number(a.own) ||
+            // The official Along account always leads the tray, after your own.
+            Number(b.official) - Number(a.official) ||
             Number(a.viewed) - Number(b.viewed) ||
             +new Date(b.publishedAt) - +new Date(a.publishedAt),
         ),
@@ -1021,13 +1015,15 @@ export function socialRouter() {
         { $set: { emoji } },
         { upsert: true },
       );
-      await notify(
-        req.userId!,
-        String(moment.author),
-        "reaction",
-        `reaction:${moment._id}:${req.userId}`,
-        String(moment._id),
-      );
+      if (!moment.official) {
+        await notify(
+          req.userId!,
+          String(moment.author),
+          "reaction",
+          `reaction:${moment._id}:${req.userId}`,
+          String(moment._id),
+        );
+      }
       res.json({ data: { emoji } });
     },
   );
@@ -1388,11 +1384,18 @@ export function socialRouter() {
   );
   router.get("/notifications", async (req: AuthedRequest, res) => {
     const scope = await socialScope(req.userId!);
+    const officialId = await officialAuthorId();
     const rows = await SocialNotification.find({
       recipient: req.userId,
       kind: { $not: /^game_/ },
       actor: {
-        $in: [...new Set([...scope.connections, ...scope.discoverAuthors])],
+        $in: [
+          ...new Set([
+            ...scope.connections,
+            ...scope.discoverAuthors,
+            ...(officialId ? [officialId] : []),
+          ]),
+        ],
       },
     })
       .sort({ _id: -1 })
@@ -1425,6 +1428,7 @@ export function socialRouter() {
         id: String(n._id),
         actor: {
           id: String(n.actor),
+          official: String(n.actor) === officialId,
           name:
             actors.find((u) => String(u._id) === String(n.actor))?.name ??
             "Your match",

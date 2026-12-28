@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
-import { Profile, User } from "./models.js";
+import { Activity, Profile, User } from "./models.js";
+import { distanceBetween, venueCoordinates } from "./venue-coordinates.js";
 import type { z } from "zod";
 import type { activityInput } from "./validation.js";
 
@@ -7,11 +8,17 @@ type AudienceInput = NonNullable<z.infer<typeof activityInput>["audience"]>;
 export async function preparePlanAudience(
   value: AudienceInput | undefined,
   userId: string,
+  venuePlaceId?: string | null,
 ) {
   if (!value) return {};
   const { location, ...audience } = value;
   if (audience.maxDistanceKm == null)
     return { audience, approximateLocation: null };
+  if (audience.distanceSource === "venue") {
+    if (!venuePlaceId) throw Object.assign(new Error("Select a venue to use venue distance."), { status: 400 });
+    if (!(await venueCoordinates(venuePlaceId))) throw Object.assign(new Error("Venue location is unavailable. Try again."), { status: 503 });
+    return { audience, approximateLocation: null };
+  }
   const profile = location
     ? null
     : await Profile.findOne({ user: userId })
@@ -56,6 +63,19 @@ export async function planAudienceVisibility(userId: string) {
       )
     : 0;
   const coordinates = profile?.approximateLocation?.coordinates;
+  const allowedVenues: Record<string, unknown>[] = [];
+  if (coordinates?.length === 2) {
+    const plans = await Activity.find({ "audience.distanceSource": "venue", "audience.maxDistanceKm": { $gt: 0 }, venuePlaceId: { $type: "string" }, status: "active", ownerState: { $nin: ["paused", "successful", "closed", "expired"] } }).select("venuePlaceId audience.maxDistanceKm").lean();
+    let cursor = 0;
+    const viewer = { longitude: coordinates[0], latitude: coordinates[1] };
+    await Promise.all(Array.from({ length: Math.min(5, plans.length) }, async () => {
+      while (cursor < plans.length) {
+        const plan = plans[cursor++];
+        const point = await venueCoordinates(plan.venuePlaceId!);
+        if (point && plan.audience?.maxDistanceKm != null && distanceBetween(point, viewer) <= plan.audience.maxDistanceKm) allowedVenues.push({ _id: plan._id, venuePlaceId: plan.venuePlaceId, "audience.distanceSource": "venue", "audience.maxDistanceKm": plan.audience.maxDistanceKm });
+      }
+    }));
+  }
   let withinRadius: Record<string, unknown> | boolean = false;
   if (coordinates?.length === 2) {
     const radians = Math.PI / 180;
@@ -143,7 +163,8 @@ export async function planAudienceVisibility(userId: string) {
           {
             $or: [
               { "audience.maxDistanceKm": null },
-              ...(withinRadius === false ? [] : [withinRadius]),
+              ...allowedVenues,
+              ...(withinRadius === false ? [] : [{ "audience.distanceSource": { $ne: "venue" }, ...withinRadius }]),
             ],
           },
         ],

@@ -58,6 +58,10 @@ export function usePlanGroupThread(id: string, active: boolean) {
     enabled: !demoMode && !!id && active,
     queryFn: () => api<PlanGroupThread>(`/plan-groups/${id}`),
     retry: false,
-    refetchInterval: (query) => query.state.error instanceof ApiError && query.state.error.status === 429 ? 60000 : connected ? 30000 : 10000,
+    refetchInterval: (query) => {
+      const error = query.state.error;
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return false;
+      return error instanceof ApiError && error.status === 429 ? 60000 : connected ? 30000 : 10000;
+    },
   });
 }

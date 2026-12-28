@@ -1,0 +1,7 @@
+# Plan venue search
+
+Venue search uses Places API (New) from the API server. Set `GOOGLE_PLACES_API_KEY` in the API environment to a server-restricted key with Places API (New) enabled and a billing account configured. Never put this key in the Expo app or commit it. Selecting a venue is required in the updated plan creation screen; if the key is absent or Google is unavailable, publishing from that screen is blocked. Existing clients and plans remain supported.
+
+The app sends debounced searches through authenticated, rate-limited API routes. Selecting a suggestion confirms the place and ends its autocomplete session. Only the Google place ID is saved on the plan; venue names and addresses are fetched when an authorized viewer opens its details. Google attribution is displayed beside its content. The venue is visible to anyone authorized to view the plan. Plan creators can select whether their audience distance is measured from their own approximate location or the selected venue. Venue coordinates are held in a short-lived server memory cache, not saved on the plan; if Google cannot provide them, venue-restricted plans fail closed. Existing plans retain their original distance behavior. This choice does not change the separate Nearby filter.
+
+Deploy the backend first, configure the key, and then release the mobile app. Test with a real restricted key and both device platforms; mock tests do not establish Google account configuration or billing. Review Google's current Places policies, attribution and terms/privacy requirements before release.

@@ -90,6 +90,13 @@ export function PhotoGrid({
     });
 
   const slots = Array.from({ length: MAX_PHOTOS }, (_, i) => i);
+  // Exact tile size from the measured width: flex-grow with an aspect ratio
+  // produced squashed, cropped tiles on Android.
+  const [gridWidth, setGridWidth] = useState(0);
+  const tileWidth = gridWidth ? Math.floor((gridWidth - GAP * 2) / 3) : 0;
+  const tile = tileWidth
+    ? { width: tileWidth, height: Math.round((tileWidth * 4) / 3) }
+    : { width: "31%" as const, aspectRatio: 3 / 4 };
   return (
     <View style={{ marginBottom: 22 }}>
       <View style={[s.row, { justifyContent: "space-between" }]}>
@@ -104,12 +111,15 @@ export function PhotoGrid({
         Add up to {MAX_PHOTOS}. Your first photo is the one people see first.
         {"\n"}Photos are automatically compressed under 100 KB each.
       </Text>
-      <View style={s.grid}>
+      <View
+        style={s.grid}
+        onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
+      >
         {slots.map((i) => {
           const id = photoIds[i];
           if (id)
             return (
-              <View key={id} style={s.slot}>
+              <View key={id} style={[s.slot, tile]}>
                 <MemberPhoto id={id} style={s.fill} />
                 {i === 0 ? (
                   <View style={s.mainBadge}>
@@ -149,7 +159,7 @@ export function PhotoGrid({
             );
           if (i < photoIds.length + pendingSlots)
             return (
-              <View key={`pending-${i}`} style={[s.slot, s.empty]}>
+              <View key={`pending-${i}`} style={[s.slot, tile, s.empty]}>
                 <ActivityIndicator color={c.teal} />
                 {i === photoIds.length && (
                   <Text style={s.progress}>{uploading?.progress ?? 0}%</Text>
@@ -165,6 +175,7 @@ export function PhotoGrid({
               onPress={() => void add()}
               style={({ pressed }) => [
                 s.slot,
+                tile,
                 s.empty,
                 pressed && { opacity: 0.6 },
               ]}
@@ -218,13 +229,11 @@ export function PhotoGrid({
     </View>
   );
 }
+const GAP = 10;
 const s = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center" },
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: GAP },
   slot: {
-    width: "31%",
-    flexGrow: 1,
-    aspectRatio: 3 / 4,
     borderRadius: 16,
     overflow: "hidden",
   },

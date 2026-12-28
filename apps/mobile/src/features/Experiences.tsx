@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
+import { requestLocationPermission } from "../services/locationPermission";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Field, Header, Notice, Screen, text } from "../components/ui";
 import {
@@ -117,7 +118,7 @@ export default function Experiences() {
     try {
       let body: object = { present: false };
       if (present) {
-        const permission = await Location.requestForegroundPermissionsAsync();
+        const permission = await requestLocationPermission();
         if (permission.status !== "granted")
           throw new Error(
             "Location permission is needed for this check. You can request a staff PIN instead.",

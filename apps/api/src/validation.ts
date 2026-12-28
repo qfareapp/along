@@ -60,6 +60,7 @@ export const activityInput = z.object({
       gender: z.enum(["male", "female", "both"]),
       maxDistanceKm: z.number().min(1).max(500).nullable(),
       distanceUnit: z.enum(["km", "mi"]),
+      distanceSource: z.enum(["user", "venue"]).optional(),
       location: z
         .object({
           latitude: z.number().min(-90).max(90),
@@ -97,6 +98,8 @@ export const activityInput = z.object({
     .optional(),
   capacity: z.number().int().min(1).max(100).optional(),
   zone: z.string().trim().min(2).max(100),
+  venuePlaceId: z.string().regex(/^[A-Za-z0-9_-]{1,255}$/).optional(),
+  commuteOriginPlaceId: z.string().regex(/^[A-Za-z0-9_-]{1,255}$/).optional(),
   startsAt: z.iso
     .datetime()
     .refine((v) => new Date(v) > new Date(), "Choose a future date."),

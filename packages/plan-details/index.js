@@ -31,6 +31,7 @@ const definitions = {
     }),
     choice("transport", "How will you commute?", [
       "Carpool",
+      "Self drive",
       "Public transport",
       "Cab sharing",
       "Bike / cycle",

@@ -63,7 +63,7 @@ export function useKeyboardVisible() {
   return visible;
 }
 /** Brings the focused field above the keyboard. Provided by scrolling screens. */
-const RevealContext = createContext<() => void>(() => {});
+export const RevealContext = createContext<() => void>(() => {});
 export const useRevealFocusedInput = () => useContext(RevealContext);
 // Space kept between the focused field and the top of the keyboard.
 const KEYBOARD_GAP = 24;
@@ -375,8 +375,10 @@ export function Field({
   error,
   icon,
   trailing,
+  inputRef,
   ...props
 }: TextInputProps & {
+  inputRef?: React.Ref<React.ComponentRef<typeof TextInput>>;
   label?: string;
   error?: string;
   /** Leading icon shown inside the field. */
@@ -390,6 +392,7 @@ export function Field({
   const borderColor = error ? "#BA4034" : focused ? c.coralBright : c.line;
   const input = (
     <TextInput
+      ref={inputRef}
       accessibilityLabel={label ?? props.placeholder}
       placeholderTextColor="#95928D"
       {...props}

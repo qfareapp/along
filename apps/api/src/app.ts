@@ -110,6 +110,15 @@ export function createApp() {
   app.use(marketingRedirectRouter());
   app.use(...appRateLimits());
   app.use(publicPoliciesRouter());
+  // Published versions are set independently after each store release is available.
+  app.get("/api/v1/app-release", (_req, res) => {
+    const publishedVersion = (value: string | undefined) =>
+      value && /^\d+(?:\.\d+){1,3}$/.test(value) && value.length <= 40 ? value : null;
+    res.set("Cache-Control", "no-store").json({
+      android: publishedVersion(process.env.ANDROID_PUBLISHED_VERSION),
+      ios: publishedVersion(process.env.IOS_PUBLISHED_VERSION),
+    });
+  });
   app.get("/health", (_req, res) =>
     res.json({ status: "ok", service: "along-api" }),
   );
@@ -378,7 +387,7 @@ export function createApp() {
       if (config.EMAIL_VERIFICATION_REQUIRED && !user?.emailVerified)
         throw fail(403, "Verify your email before publishing.");
       const input = activityInput.parse(req.body);
-      const audience = await preparePlanAudience(input.audience, req.userId!);
+      const audience = await preparePlanAudience(input.audience, req.userId!, input.venuePlaceId);
       checkPlanDetails(input.category, input.categoryDetails);
       if (input.endsAt && new Date(input.endsAt) <= new Date(input.startsAt))
         throw fail(400, "End time must be after the start time.");
@@ -496,7 +505,11 @@ export function createApp() {
         if (input.activityType === "one_on_one" || input.recurring)
           throw fail(400, "Community plans must remain dated group plans.");
       }
-      const audience = await preparePlanAudience(input.audience, req.userId!);
+      if (existing.audience?.distanceSource === "venue" && input.venuePlaceId && !input.audience) throw fail(400, "Include the audience settings when changing the venue.");
+      const audienceInput = input.audience && input.audience.distanceSource === undefined && existing.audience?.distanceSource === "venue"
+        ? { ...input.audience, distanceSource: "venue" as const }
+        : input.audience;
+      const audience = await preparePlanAudience(audienceInput, req.userId!, input.venuePlaceId ?? existing.venuePlaceId);
       if (existing.visibility === "private")
         throw fail(
           409,

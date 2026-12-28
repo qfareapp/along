@@ -24,7 +24,13 @@ const tones = {
   together: { icon: "people-outline", foreground: c.white, background: c.teal },
 } as const;
 
-export function PlanTypeBadge({ type }: { type?: PlanRecord["type"] }) {
+export function PlanTypeBadge({
+  type,
+  large = false,
+}: {
+  type?: PlanRecord["type"];
+  large?: boolean;
+}) {
   if (!type) return null;
   const tone = tones[type];
   return (
@@ -35,17 +41,21 @@ export function PlanTypeBadge({ type }: { type?: PlanRecord["type"] }) {
         flexDirection: "row",
         alignItems: "center",
         gap: 5,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
+        paddingHorizontal: large ? 14 : 10,
+        paddingVertical: large ? 9 : 6,
         borderRadius: 999,
         backgroundColor: tone.background,
       }}
     >
-      <Ionicons name={tone.icon} size={14} color={tone.foreground} />
+      <Ionicons
+        name={tone.icon}
+        size={large ? 17 : 14}
+        color={tone.foreground}
+      />
       <Text
         style={{
           color: tone.foreground,
-          fontSize: 11,
+          fontSize: large ? 13 : 11,
           fontWeight: "700",
           flexShrink: 1,
         }}

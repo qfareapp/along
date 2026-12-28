@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import mongoose, { type PipelineStage } from "mongoose";
 import { z } from "zod";
 import { authenticate, type AuthedRequest } from "./auth.js";
@@ -23,6 +24,7 @@ import { enqueuePush } from "./push.js";
 import { config } from "./config.js";
 import { socialScope } from "./social.js";
 import { planAudienceVisibility } from "./plan-audience.js";
+import { venueCoordinates } from "./venue-coordinates.js";
 import { communityAccess, communityPlanFilter } from "./community-service.js";
 import {
   ensureCommunityEventGroup,
@@ -97,10 +99,6 @@ export async function activityScope(userId: string) {
     .sort({ displayOrder: 1, name: 1 })
     .lean();
   const creators = [new mongoose.Types.ObjectId(userId), ...filter.user.$in];
-  const legacyCreators = [
-    new mongoose.Types.ObjectId(userId),
-    ...profiles.map((p) => p.user),
-  ];
   return {
     viewer,
     profiles,
@@ -110,15 +108,9 @@ export async function activityScope(userId: string) {
       ...liveActivityFilter(),
       creator: { $in: creators },
       category: { $in: categories.map((c) => c.slug) },
-      $and: [
-        await planAudienceVisibility(userId),
-        {
-          $or: [
-            { "audience.gender": { $in: ["male", "female", "both"] } },
-            { creator: { $in: legacyCreators } },
-          ],
-        },
-      ],
+      // Discover plans carry no dating-preference filter. Only the plan's own
+      // explicit audience (age, gender, distance) applies.
+      $and: [await planAudienceVisibility(userId)],
     },
   };
 }
@@ -329,6 +321,8 @@ export async function serializePlans(
         ownerState: a.ownerState ?? "live",
         publicationStatus: a.status ?? "active",
         zone: a.zone,
+        hasVenue: !!a.venuePlaceId,
+        hasCommuteOrigin: !!a.commuteOriginPlaceId,
         highlight: a.highlight || (a.description ?? "").slice(0, 120),
         ...(detail
           ? {
@@ -557,6 +551,101 @@ export async function acceptActivityInterest(
 export function activitiesRouter() {
   const router = Router();
   router.use(authenticate, requireReady);
+  const placesLimit = rateLimit({ windowMs: 60000, limit: 30, keyGenerator: (req) => (req as AuthedRequest).userId!, message: { error: { message: "Please wait before searching again." } } });
+  router.get("/venues/autocomplete", placesLimit, async (req: AuthedRequest, res) => {
+    const input = z.object({ q: z.string().trim().min(3).max(100), session: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/) }).strict().parse(req.query);
+    if (!config.GOOGLE_PLACES_API_KEY) throw fail(503, "Venue search is not configured yet.");
+    let response: Response;
+    try {
+      response = await fetch("https://places.googleapis.com/v1/places:autocomplete", { method: "POST", headers: { "Content-Type": "application/json", "X-Goog-Api-Key": config.GOOGLE_PLACES_API_KEY, "X-Goog-FieldMask": "suggestions.placePrediction.placeId,suggestions.placePrediction.text.text" }, body: JSON.stringify({ input: input.q, sessionToken: input.session }), signal: AbortSignal.timeout(5000) });
+    } catch { throw fail(503, "Venue search is temporarily unavailable."); }
+    if (!response.ok) throw fail(503, "Venue search is temporarily unavailable.");
+    const result = await response.json() as { suggestions?: { placePrediction?: { placeId?: string; text?: { text?: string } } }[] };
+    res.set("Cache-Control", "private, no-store");
+    res.json({ data: (result.suggestions ?? []).flatMap(s => s.placePrediction?.placeId && s.placePrediction.text?.text ? [{ id: s.placePrediction.placeId, description: s.placePrediction.text.text }] : []).slice(0, 5) });
+  });
+  router.post("/venues/confirm", placesLimit, async (req: AuthedRequest, res) => {
+    const input = z.object({ placeId: z.string().regex(/^[A-Za-z0-9_-]{1,255}$/), session: z.string().regex(/^[A-Za-z0-9_-]{8,100}$/) }).strict().parse(req.body);
+    if (!config.GOOGLE_PLACES_API_KEY) throw fail(503, "Venue search is not configured yet.");
+    let response: Response;
+    try {
+      response = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(input.placeId)}?sessionToken=${encodeURIComponent(input.session)}`, { headers: { "X-Goog-Api-Key": config.GOOGLE_PLACES_API_KEY, "X-Goog-FieldMask": "id,displayName" }, signal: AbortSignal.timeout(5000) });
+    } catch { throw fail(503, "Could not confirm this venue. Please try again."); }
+    if (!response.ok) throw fail(503, "Could not confirm this venue. Please try again.");
+    const place = await response.json() as { id?: string; displayName?: { text?: string } };
+    if (place.id !== input.placeId) throw fail(400, "Could not confirm this venue.");
+    res.set("Cache-Control", "private, no-store");
+    res.json({ data: { id: place.id, name: place.displayName?.text ?? "Selected venue" } });
+  });
+  router.get(["/:id/venue", "/:id/commute-origin"], placesLimit, async (req: AuthedRequest, res) => {
+    const plan = await visibleActivity(req.userId!, req.params.id, true);
+    const placeId = req.path.endsWith("/commute-origin") && plan.category === "commute" ? plan.commuteOriginPlaceId : req.path.endsWith("/venue") ? plan.venuePlaceId : undefined;
+    if (!placeId) throw fail(404, "This plan has no selected location.");
+    if (!config.GOOGLE_PLACES_API_KEY) throw fail(503, "Venue details are unavailable.");
+    let response: Response;
+    try {
+      response = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`, { headers: { "X-Goog-Api-Key": config.GOOGLE_PLACES_API_KEY, "X-Goog-FieldMask": "displayName,formattedAddress,attributions" }, signal: AbortSignal.timeout(5000) });
+    } catch { throw fail(503, "Venue details are temporarily unavailable."); }
+    if (!response.ok) throw fail(503, "Venue details are temporarily unavailable.");
+    const place = await response.json() as { displayName?: { text?: string }; formattedAddress?: string; attributions?: { provider?: string; providerUri?: string }[] };
+    res.set("Cache-Control", "private, no-store");
+    res.json({ data: { name: place.displayName?.text ?? "Selected venue", address: place.formattedAddress ?? "", attributions: place.attributions ?? [] } });
+  });
+  router.get("/:id/edit", async (req: AuthedRequest, res) => {
+    const plan = await Activity.findOne({ _id: objectId(req.params.id), creator: req.userId, status: { $ne: "deleted" } }).lean();
+    if (!plan || plan.visibility === "private") throw fail(404, "Plan not found.");
+    res.set("Cache-Control", "private, no-store");
+    res.json({ data: {
+      id: String(plan._id), title: plan.title, description: plan.description, type: plan.type,
+      category: plan.category, categoryDetails: plan.categoryDetails ?? null,
+      startsAt: plan.startsAt, endsAt: plan.endsAt ?? null, schedule: plan.schedule ?? null,
+      venuePlaceId: plan.venuePlaceId ?? null, commuteOriginPlaceId: plan.commuteOriginPlaceId ?? null,
+      zone: plan.zone, budget: plan.budget ?? "Decide together", audience: plan.audience ?? null,
+      approximateLocation: plan.approximateLocation ?? null, activityType: plan.activityType,
+      capacity: plan.capacity ?? null, recurring: plan.recurring, community: !!plan.community,
+      participationPolicy: plan.participationPolicy ?? "approval"
+    } });
+  });
+  router.get("/:id/map", placesLimit, async (req: AuthedRequest, res) => {
+    const plan = await visibleActivity(req.userId!, req.params.id, true);
+    if (!plan.venuePlaceId) throw fail(404, "This plan has no selected location.");
+    const destinationId = plan.venuePlaceId;
+    const originId = plan.category === "commute" ? plan.commuteOriginPlaceId : undefined;
+    const [destination, origin] = await Promise.all([
+      venueCoordinates(destinationId),
+      originId ? venueCoordinates(originId) : Promise.resolve(null),
+    ]);
+    if (!destination || (originId && !origin)) throw fail(503, "Map location is temporarily unavailable.");
+    const point = (p: { latitude: number; longitude: number }) => `${p.latitude},${p.longitude}`;
+    const destinationText = point(destination);
+    const nav = new URL("https://www.google.com/maps/dir/");
+    nav.searchParams.set("api", "1");
+    nav.searchParams.set("destination", destinationText);
+    nav.searchParams.set("destination_place_id", destinationId);
+    if (origin && originId) {
+      nav.searchParams.set("origin", point(origin));
+      nav.searchParams.set("origin_place_id", originId);
+    }
+    const staticKey = config.GOOGLE_MAPS_STATIC_API_KEY ?? config.GOOGLE_PLACES_API_KEY;
+    let preview: string | null = null;
+    if (staticKey) {
+      const url = new URL("https://maps.googleapis.com/maps/api/staticmap");
+      url.searchParams.set("size", "640x320");
+      url.searchParams.set("scale", "2");
+      url.searchParams.set("markers", `color:red|label:${origin ? "B" : "P"}|${destinationText}`);
+      if (origin) url.searchParams.append("markers", `color:0x19585b|label:A|${point(origin)}`);
+      url.searchParams.set("key", staticKey);
+      try {
+        const image = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        if (image.ok && (image.headers.get("content-type") ?? "").startsWith("image/")) {
+          const bytes = Buffer.from(await image.arrayBuffer());
+          if (bytes.length <= 2_000_000) preview = `data:image/png;base64,${bytes.toString("base64")}`;
+        }
+      } catch { /* Navigation remains available if the preview cannot load. */ }
+    }
+    res.set("Cache-Control", "private, no-store");
+    res.json({ data: { preview, mapsUrl: nav.toString(), hasOrigin: !!origin } });
+  });
   router.get("/categories", async (req: AuthedRequest, res) => {
     const { filter, categories } = await activityScope(req.userId!);
     const counts = await Activity.aggregate([

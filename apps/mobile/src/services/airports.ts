@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import * as Location from "expo-location";
+import { requestLocationPermission } from "./locationPermission";
 import { api, demoMode } from "./api";
 import { useCurrentAccount } from "./account";
 import { useAlong } from "../store/useAlong";
@@ -91,7 +92,7 @@ export function useAirportConnections() {
 }
 export async function airportLocation(requestPermission = false) {
   const permission = requestPermission
-    ? await Location.requestForegroundPermissionsAsync()
+    ? await requestLocationPermission()
     : await Location.getForegroundPermissionsAsync();
   if (permission.status !== "granted")
     throw new Error(

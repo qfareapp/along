@@ -23,6 +23,7 @@ import {
   Gamepad2,
   Mail,
   Store,
+  Megaphone,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import type { Session } from "@/lib/types";
@@ -40,6 +41,7 @@ const navigation = [
   ["Verifications", "/verification", ShieldCheck, "verification.review"],
   ["Activities", "/activities", CalendarDays, "activities.moderate"],
   ["Reports & safety", "/reports", Flag, "reports.review"],
+  ["Announcements", "/announcements", Megaphone, "settings.manage"],
   ["Social Moderation", "/social", ShieldCheck, "reports.review"],
   ["Categories", "/categories", Shapes, "categories.manage"],
   ["Matching rules", "/matching", HeartHandshake, "matching.configure"],

@@ -134,6 +134,33 @@ test("six configurable communities seed idempotently and require authentication"
   assert.equal(result.body.data.items.length, 6);
   assert.equal(result.body.data.items[0].memberCount, 0);
 });
+test("similar community plans are matched by selected venue when supplied", async () => {
+  const planId = await createPlan();
+  await Activity.updateOne({ _id: planId }, { $set: { venuePlaceId: "venue_one", zone: "See selected venue" } });
+  const base = `/communities/${community}/plans/similar?title=Community%20brunch&startsAt=${encodeURIComponent(new Date(Date.now() + 86400000).toISOString())}`;
+  const same = await get(`${base}&venuePlaceId=venue_one`);
+  assert.equal(same.status, 200);
+  assert.ok(same.body.data.some((item: { _id: string }) => item._id === planId));
+  const other = await get(`${base}&venuePlaceId=venue_two`);
+  assert.equal(other.status, 200);
+  assert.equal(other.body.data.length, 0);
+});
+test("campus communities are separated from legacy interest groups and reuse membership and chat", async () => {
+  await Community.collection.updateOne({ _id: new mongoose.Types.ObjectId(community) }, { $unset: { communityType: "" } });
+  const campus = await Community.create({ name: "Test Campus", slug: "test-campus", description: "A community for campus members.", category: "hangouts", communityType: "campus" });
+  const interests = await get("/communities");
+  assert.equal(interests.status, 200);
+  assert.ok(interests.body.data.items.some((item: { id: string }) => item.id === community));
+  assert.ok(!interests.body.data.items.some((item: { id: string }) => item.id === String(campus._id)));
+  const campuses = await get("/communities?communityType=campus");
+  assert.deepEqual(campuses.body.data.items.map((item: { id: string }) => item.id), [String(campus._id)]);
+  assert.equal((await get("/communities?communityType=invalid")).status, 400);
+  assert.equal((await post(`/communities/${campus._id}/join`)).status, 200);
+  const joined = await get("/communities?communityType=campus&scope=mine");
+  assert.equal(joined.body.data.items[0].joined, true);
+  assert.equal((await post(`/communities/${campus._id}/messages`, { text: "Hello campus", clientId: "campus-message-1" })).status, 201);
+  assert.equal((await get(`/communities/${campus._id}/messages`)).body.data.items.length, 1);
+});
 test("concurrent joins/leaves maintain one membership and exact counts without verification or matches", async () => {
   await User.updateOne({ _id: users[0] }, { $set: { identityVerified: false } });
   const responses = await Promise.all(Array.from({ length: 5 }, () => join()));

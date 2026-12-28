@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  Image,
+  Linking,
   Pressable,
   ScrollView,
-  Share,
   Text,
   View,
 } from "react-native";
@@ -39,6 +40,8 @@ import { PlanStatusControl, type OwnerPlanState } from "./PlanStatusControl";
 import { formatSchedule } from "./PlanSchedule";
 import { PlanGroupEntry } from "./PlanGroupEntry";
 import { CommunityPlanActions } from "./CommunityPlanActions";
+import { GoogleMapsAttribution } from "../components/VenuePicker";
+import { sharePlan } from "../services/sharePlan";
 
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
 const GUTTER = 20;
@@ -172,8 +175,8 @@ export default function LiveActivityDetail() {
     {
       icon: "calendar-outline",
       label: plan.recurring ? "When · Recurring" : "When",
-      value: formatSchedule(plan.startsAt, plan.endsAt, plan.schedule),
-      hint: plan.expired
+      value: plan.recurring && plan.category === "commute" ? `Every week ? ${(plan.categoryDetails?.workingDays as string[] | undefined)?.join(", ") || "See working days below"}` : formatSchedule(plan.startsAt, plan.endsAt, plan.schedule),
+      hint: plan.recurring && plan.category === "commute" ? undefined : plan.expired
         ? "Past date"
         : days < 0
           ? "Happening now"
@@ -227,13 +230,14 @@ export default function LiveActivityDetail() {
             sub:
               audience.maxDistanceKm == null
                 ? "Any distance"
-                : `Within ${distanceRange(audience.maxDistanceKm, audience.distanceUnit)} ${audience.distanceUnit} of the plan`,
+                : `Within ${distanceRange(audience.maxDistanceKm, audience.distanceUnit)} ${audience.distanceUnit} of ${audience.distanceSource === "venue" ? "the venue" : "the organiser's selected location"}`,
           },
         ]
       : []),
   ];
   const extraDetails = plan.categoryDetails
     ? fieldsForCategory(plan.category).flatMap((field) => {
+        if (plan.hasCommuteOrigin && plan.category === "commute" && ["source", "destination"].includes(field.key)) return [];
         const value = plan.categoryDetails?.[field.key];
         if (!value || (Array.isArray(value) && !value.length)) return [];
         return [
@@ -270,10 +274,7 @@ export default function LiveActivityDetail() {
                 label="Share plan"
                 onPress={() =>
                   void act(() =>
-                    Share.share({
-                      title: plan.title,
-                      message: `${plan.title} on Along · ${plan.zone} · ${new Date(plan.startsAt).toLocaleString()}\nalong://activity?id=${plan._id}`,
-                    }),
+                    sharePlan(plan),
                   )
                 }
               />
@@ -444,6 +445,10 @@ export default function LiveActivityDetail() {
           </View>
         </Section>
 
+        {plan.hasVenue && <PlanMap id={plan._id} />}
+        {plan.hasCommuteOrigin && <PlanVenue id={plan._id} origin />}
+        {plan.hasVenue && <PlanVenue id={plan._id} label={plan.category === "commute" && plan.hasCommuteOrigin ? "Office destination" : "Venue"} />}
+
         <Section label="About the plan">
           <View style={[card, { borderRadius: 22, padding: 18 }]}>
             <Text
@@ -607,6 +612,13 @@ export default function LiveActivityDetail() {
             )}
             <View style={[card, { borderRadius: 22, paddingHorizontal: 16 }]}>
               {[
+                {
+                  icon: "create-outline" as const,
+                  label: "Edit plan",
+                  hint: "Update details, location and preferences",
+                  color: c.teal,
+                  onPress: () => router.push(`/edit-plan?id=${plan._id}`),
+                },
                 {
                   icon: "calendar-number-outline" as const,
                   label: "Reschedule plan",
@@ -914,6 +926,26 @@ export default function LiveActivityDetail() {
       </View>
     </Screen>
   );
+}
+
+function PlanMap({ id }: { id: string }) {
+  const map = useQuery({ queryKey: ["plan-map", id], queryFn: () => api<{ preview: string | null; mapsUrl: string; hasOrigin: boolean }>(`/activities/${id}/map`), staleTime: 0, gcTime: 0, retry: false });
+  const [openError, setOpenError] = useState(false);
+  return <Section label="Map"><View style={[card, { padding: 14, borderRadius: 22, gap: 10 }]}>
+    {map.isPending ? <ActivityIndicator color={c.teal} /> : map.error ? <><Text style={text.muted}>Map is temporarily unavailable.</Text><Button variant="outline" onPress={() => void map.refetch()}>Try again</Button></> : <>
+      {map.data.preview ? <Pressable accessibilityRole="button" accessibilityLabel="Open map and directions" onPress={() => { void Linking.openURL(map.data.mapsUrl).catch(() => setOpenError(true)); }}><Image source={{ uri: map.data.preview }} resizeMode="contain" style={{ width: "100%", height: 200, borderRadius: 12 }} /></Pressable> : <Text style={text.muted}>Map preview is temporarily unavailable. You can still open directions.</Text>}
+      {map.data.hasOrigin && <Text style={text.muted}>A: Starting point ? B: Destination</Text>}
+      <Button variant="outline" onPress={() => { setOpenError(false); void Linking.openURL(map.data.mapsUrl).catch(() => setOpenError(true)); }}>{map.data.hasOrigin ? "Open route in Maps" : "Open in Maps / Get directions"}</Button>
+      {openError && <Text accessibilityRole="alert" style={{ color: danger }}>Could not open the map. Please try again.</Text>}
+    </>}
+  </View></Section>;
+}
+
+function PlanVenue({ id, origin = false, label = "Starting point" }: { id: string; origin?: boolean; label?: string }) {
+  const venue = useQuery({ queryKey: ["plan-venue", id, origin], queryFn: () => api<{ name: string; address: string; attributions: { provider?: string; providerUri?: string }[] }>(`/activities/${id}/${origin ? "commute-origin" : "venue"}`), staleTime: 0, gcTime: 0, retry: false });
+  return <Section label={label}><View style={[card, { padding: 16, borderRadius: 22 }]}>
+    {venue.isPending ? <ActivityIndicator color={c.teal} /> : venue.error ? <><Text style={text.muted}>Venue details are temporarily unavailable.</Text><Button variant="outline" onPress={() => void venue.refetch()}>Try again</Button></> : <><Text style={text.label}>{venue.data.name}</Text>{!!venue.data.address && <Text style={text.body}>{venue.data.address}</Text>}<GoogleMapsAttribution />{venue.data.attributions.map((a, i) => <Text key={`${a.provider ?? "provider"}-${i}`} style={text.muted} onPress={a.providerUri?.startsWith("https://") ? () => void Linking.openURL(a.providerUri!) : undefined}>{a.provider ?? ""}</Text>)}</>}
+  </View></Section>;
 }
 
 function Section({

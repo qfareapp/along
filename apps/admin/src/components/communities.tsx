@@ -4,12 +4,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Button } from "./ui/button";
 import { ErrorState, Loading } from "./common";
+import { CampusApplications } from "./campus-applications";
 type Community = {
   _id: string;
   name: string;
   slug: string;
   description: string;
   category: string;
+  communityType?: "interest" | "campus";
   icon: string;
   coverImage?: string;
   rules: string;
@@ -45,6 +47,7 @@ const initial = {
   slug: "",
   description: "",
   category: "hangouts",
+  communityType: "interest",
   icon: "people-outline",
   coverImage: "",
   rules:
@@ -115,6 +118,7 @@ export function CommunityManagement() {
             slug: item.slug,
             description: item.description,
             category: item.category,
+            communityType: item.communityType ?? "interest",
             icon: item.icon,
             coverImage: item.coverImage ?? "",
             rules: item.rules,
@@ -132,7 +136,7 @@ export function CommunityManagement() {
         <div>
           <h1 className="text-2xl font-semibold">Along Communities</h1>
           <p className="text-sm text-muted-foreground">
-            Manage interest groups, memberships, event limits and safety.
+            Manage interest groups, campus communities, memberships and safety.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -165,6 +169,7 @@ export function CommunityManagement() {
           retry={() => void query.refetch()}
         />
       )}
+      <CampusApplications />
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {query.data?.map((item) => (
           <section
@@ -179,6 +184,7 @@ export function CommunityManagement() {
             </div>
             <p className="text-sm">{item.description}</p>
             <p className="text-xs text-muted-foreground">
+              {item.communityType === "campus" ? "Campus Connect" : "Interest Group"} ·{" "}
               {item.memberCount} members · {item.maxActivePlans} active plans
               per organiser
             </p>
@@ -218,6 +224,13 @@ export function CommunityManagement() {
             Archive a community to close access.
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block text-sm font-medium">
+              Community section
+              <select className="mt-1 w-full rounded-xl border p-3" value={draft.communityType} onChange={(e) => setDraft({ ...draft, communityType: e.target.value })}>
+                <option value="interest">Interest Groups</option>
+                <option value="campus">Campus Connect</option>
+              </select>
+            </label>
             {(
               [
                 ["name", "Community name"],

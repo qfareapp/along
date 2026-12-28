@@ -14,16 +14,20 @@ export function CategoryPlanFields({
   onChange,
   errors,
   minimumDate,
+  onlyKeys,
+  excludeKeys,
 }: {
   category: string;
   details: PlanDetails;
   onChange: (details: PlanDetails) => void;
   errors: Record<string, string>;
   minimumDate?: string;
+  onlyKeys?: string[];
+  excludeKeys?: string[];
 }) {
   return (
     <View style={{ marginBottom: 12 }}>
-      {fieldsForCategory(category).map((field) => {
+      {fieldsForCategory(category).filter((field) => (!onlyKeys || onlyKeys.includes(field.key)) && !excludeKeys?.includes(field.key)).map((field) => {
         const value = details[field.key];
         if (field.kind === "date" || field.kind === "time")
           return (

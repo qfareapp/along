@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { z } from "zod";
 import {
   Community,
+  CampusApplication,
   CommunityMembership,
   CommunityMessage,
   CommunityModerationAction,
@@ -24,6 +25,7 @@ const fields = z.object({
   slug: z.string().regex(/^[a-z0-9-]{3,60}$/),
   description: z.string().trim().min(10).max(1000),
   category: z.string().trim().min(2).max(50),
+  communityType: z.enum(["interest", "campus"]).optional(),
   icon: z.enum([
     "people-outline",
     "airplane-outline",
@@ -50,6 +52,34 @@ const fields = z.object({
 });
 export function communityAdminRouter() {
   const router = Router();
+  router.get("/campus-applications", permit("settings.manage"), async (_req, res) => {
+    const items = await CampusApplication.find({ status: "pending" }).sort({ createdAt: 1 }).limit(100).populate("applicant", "name email status").lean();
+    res.json({ data: items });
+  });
+  router.post("/campus-applications/:id/review", permit("settings.manage"), async (req: AdminRequest, res) => {
+    const input = z.object({ decision: z.enum(["approve", "reject"]), reason, slug: z.string().regex(/^[a-z0-9-]{3,60}$/).optional(), description: z.string().trim().min(10).max(1000).optional() }).strict().parse(req.body);
+    if (input.decision === "approve" && (!input.slug || !input.description)) throw fail(400, "Enter a community slug and description.");
+    let createdId: string | undefined;
+    await mongoose.connection.transaction(async (session) => {
+      const application = await CampusApplication.findOne({ _id: communityId(req.params.id), status: "pending" }).session(session);
+      if (!application) throw fail(409, "This application is no longer pending.");
+      if (input.decision === "approve") {
+        const applicant = await User.findOne({ _id: application.applicant, status: "active", businessOnly: { $ne: true } }).session(session);
+        if (!applicant) throw fail(409, "The applicant account is unavailable.");
+        if (await Community.exists({ slug: input.slug }).session(session)) throw fail(409, "That community slug is already in use.");
+        const [community] = await Community.create([{ name: application.campusName, slug: input.slug, description: input.description, category: "hangouts", communityType: "campus", memberCount: 1 }], { session });
+        await CommunityMembership.create([{ community: community._id, user: applicant._id, status: "active", role: "moderator" }], { session });
+        application.community = community._id;
+        createdId = String(community._id);
+      }
+      application.status = input.decision === "approve" ? "approved" : "rejected";
+      application.reviewedBy = new mongoose.Types.ObjectId(req.admin!.id);
+      application.reviewedAt = new Date();
+      await application.save({ session });
+      await AuditLog.create([{ admin: req.admin!.id, action: `campus_application.${input.decision}`, targetType: "campus_application", targetId: String(application._id), reason: input.reason, metadata: createdId ? { communityId: createdId } : {} }], { session });
+    });
+    res.json({ data: { ok: true, communityId: createdId } });
+  });
   router.get("/", permit("settings.manage"), async (_req, res) =>
     res.json({
       data: await Community.find().sort({ _id: 1 }).limit(100).lean(),

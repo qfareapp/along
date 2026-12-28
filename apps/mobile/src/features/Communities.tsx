@@ -4,7 +4,7 @@ import {
   useVisibilityClock,
 } from "../services/eventVisibility";
 import { useManualRefresh } from "../services/manualRefresh";
-import React, { useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -13,6 +13,7 @@ import {
   Easing,
   FlatList,
   Image,
+  Keyboard,
   Modal,
   Platform,
   Pressable,
@@ -20,6 +21,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type ViewStyle,
 } from "react-native";
@@ -40,6 +42,7 @@ import {
   Header,
   IconButton,
   Notice,
+  RevealContext,
   Screen,
   card,
   text,
@@ -264,14 +267,34 @@ function Sheet({
   style?: ViewStyle;
 }) {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const [keyboard, setKeyboard] = useState(0);
+  useEffect(() => {
+    if (!visible || Platform.OS === "web") return;
+    const ios = Platform.OS === "ios";
+    const show = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", (e) =>
+      setKeyboard(Math.max(0, windowHeight - e.endCoordinates.screenY)),
+    );
+    const hide = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
+      setKeyboard(0),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+      setKeyboard(0);
+    };
+  }, [visible, windowHeight]);
+  // Lift the sheet by exactly the keyboard height and cap it to the space left above it.
+  const available = windowHeight - keyboard - insets.top - 12;
   return (
     <Modal
       transparent
       animationType="fade"
       visible={visible}
       onRequestClose={onClose}
+      statusBarTranslucent
     >
-      <View style={s.backdrop}>
+      <View style={[s.backdrop, { paddingBottom: keyboard }]}>
         <Pressable
           style={StyleSheet.absoluteFill}
           accessibilityRole="button"
@@ -284,8 +307,9 @@ function Sheet({
           accessibilityLabel={label}
           style={[
             s.sheet,
-            { paddingBottom: Math.max(20, insets.bottom + 8) },
+            { paddingBottom: keyboard > 0 ? 12 : Math.max(20, insets.bottom + 8) },
             style,
+            { maxHeight: Math.min(available, windowHeight * (keyboard > 0 ? 1 : 0.92)) },
           ]}
         >
           <View style={s.grabber} />
@@ -610,6 +634,176 @@ export function CommunityFab({
 
 /* --------------------------- Community picker --------------------------- */
 
+const campusTypes = [
+  ["engineering_college", "Engineering college"], ["university", "University"],
+  ["medical_college", "Medical college"], ["management_college", "Management college"],
+  ["other_college", "Other college"], ["it_firm", "IT firm"],
+  ["manufacturing", "Manufacturing"], ["consultancy", "Consultancy"],
+  ["corporate_office", "Corporate office"], ["business_park", "Business park"],
+  ["coworking", "Coworking space"], ["other", "Other"],
+] as const;
+
+function CampusAmbassadorPrompt({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Become your campus Ambassador"
+      onPress={onPress}
+      style={({ pressed }) => [s.campusAmbassadorPrompt, pressed && { opacity: 0.85 }]}
+    >
+      <View style={s.campusPromptIcon}>
+        <Ionicons name="school-outline" size={20} color={c.teal} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={s.campusAmbassadorQuestion}>Can&apos;t find your campus?</Text>
+        <Text style={s.campusAmbassadorAction}>Become your campus Ambassador</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={18} color={c.coral} />
+    </Pressable>
+  );
+}
+
+function CampusEmpty({ onApply }: { onApply: () => void }) {
+  return (
+    <View style={s.campusEmpty}>
+      <LinearGradient colors={["#FFE9DC", "#F9D6C2"]} style={s.campusEmptyIcon}>
+        <Ionicons name="school" size={40} color={c.teal} />
+        <View style={s.campusEmptySpark}>
+          <Ionicons name="sparkles" size={12} color={c.white} />
+        </View>
+      </LinearGradient>
+      <Text style={[text.title, { fontSize: 22, textAlign: "center" }]}>
+        Your campus isn&apos;t here yet
+      </Text>
+      <Text style={[text.muted, { textAlign: "center", lineHeight: 21 }]}>
+        Campus Connect brings students and colleagues from the same campus or workplace together. Be the first to start yours.
+      </Text>
+      <View style={s.campusSteps}>
+        {([
+          ["create-outline", "Apply as your campus Ambassador"],
+          ["shield-checkmark-outline", "Along reviews your request"],
+          ["people-outline", "Your community opens for everyone to join"],
+        ] as const).map(([icon, label]) => (
+          <View key={label} style={s.campusStep}>
+            <View style={s.campusStepIcon}>
+              <Ionicons name={icon} size={16} color={c.teal} />
+            </View>
+            <Text style={[text.body, { flex: 1, fontSize: 14 }]}>{label}</Text>
+          </View>
+        ))}
+      </View>
+      <View style={{ alignSelf: "stretch" }}>
+        <Button icon="add-circle-outline" onPress={onApply}>
+          Become your campus Ambassador
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+function CampusAmbassadorForm({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+  const client = useQueryClient();
+  const account = useCurrentAccount();
+  const application = useQuery({ queryKey: ["campus-application", account.data?.user._id], queryFn: () => api<{ campusName: string; status: string } | null>("/communities/campus-applications/mine"), enabled: visible && !!account.data?.user._id, retry: false });
+  const [campusName, setCampusName] = useState("");
+  const [campusType, setCampusType] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [city, setCity] = useState("");
+  const [estimatedJoinees, setEstimatedJoinees] = useState("");
+  const [ambassadorName, setAmbassadorName] = useState("");
+  const [instagram, setInstagram] = useState("");
+  const [notes, setNotes] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit() {
+    const count = Number(estimatedJoinees);
+    if (campusName.trim().length < 3 || !campusType || city.trim().length < 2 || ambassadorName.trim().length < 2 || !/^@?[A-Za-z0-9._]{1,30}$/.test(instagram.trim()) || !Number.isInteger(count) || count < 1 || count > 1000000) {
+      setError("Complete all required fields and enter a valid Instagram username and estimated number of members."); return;
+    }
+    setBusy(true); setError("");
+    try {
+      await api("/communities/campus-applications", { method: "POST", body: JSON.stringify({ campusName, campusType, city, estimatedJoinees: count, ambassadorName, instagram, notes }) });
+      await client.invalidateQueries({ queryKey: ["campus-application"] });
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not submit your application."); }
+    finally { setBusy(false); }
+  }
+  const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scrollY = useRef(0);
+  // Keep the focused field fully inside the visible part of the form's own scroll area.
+  const reveal = useCallback(() => {
+    setTimeout(() => {
+      const input = TextInput.State.currentlyFocusedInput();
+      const view = scroller.current;
+      if (!input || !view) return;
+      view.measureInWindow((_vx, vy, _vw, vh) => {
+        input.measureInWindow((_x, y, _w, h) => {
+          const gap = 16;
+          const below = y + h + gap - (vy + vh);
+          const above = vy + gap - y;
+          if (below > 0) view.scrollTo({ y: scrollY.current + below, animated: true });
+          else if (above > 0) view.scrollTo({ y: Math.max(0, scrollY.current - above), animated: true });
+        });
+      });
+    }, 120);
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    const sub = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow", reveal);
+    return () => sub.remove();
+  }, [visible, reveal]);
+  const typeLabel = campusTypes.find(([value]) => value === campusType)?.[1];
+  const cityRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const countRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const nameRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const instaRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const notesRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  return <Sheet visible={visible} onClose={onClose} label="Campus ambassador application" style={{ maxHeight: "92%" }}>
+    <RevealContext.Provider value={reveal}>
+      <View style={s.sheetHeader}><Text style={[text.title, { flex: 1 }]}>Become a campus ambassador</Text><IconButton icon="close" label="Close application" onPress={onClose} style={s.closeButton} /></View>
+      <ScrollView
+        ref={scroller}
+        onScroll={(e) => { scrollY.current = e.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16}
+        onLayout={reveal}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        showsVerticalScrollIndicator={false}
+        style={{ flexShrink: 1 }}
+        contentContainerStyle={{ paddingBottom: 40 }}
+      >
+        <Text style={[text.muted, { marginBottom: 14 }]}>Tell us about your campus. Along will review your request before creating the community.</Text>
+        {application.isPending && application.fetchStatus !== "idle" && <Loading />}
+        {application.error && <Notice>Could not load your application status. Please try again.</Notice>}
+        {application.data?.status === "pending" ? <Notice>Your application for {application.data.campusName} is awaiting review.</Notice> : application.data?.status === "approved" ? <Notice>Your application for {application.data.campusName} was approved. You can find your community under Joined.</Notice> : null}
+        {application.data?.status === "rejected" && <Notice>Your application for {application.data.campusName} was not approved. You can submit another application.</Notice>}
+        {application.data?.status !== "pending" && <>
+          <Field label="Campus or organisation name" value={campusName} onChangeText={setCampusName} maxLength={60} returnKeyType="next" autoCapitalize="words" onSubmitEditing={() => setSelecting(true)} blurOnSubmit />
+          <View style={{ gap: 7, marginBottom: 15 }}>
+            <Text style={text.label}>Campus type</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Campus type" accessibilityState={{ expanded: selecting }} onPress={() => { Keyboard.dismiss(); setSelecting(!selecting); }} style={s.typeSelect}>
+              <Text style={[text.body, { flex: 1 }, !typeLabel && { color: "#95928D" }]}>{typeLabel ?? "Select type"}</Text>
+              <Ionicons name={selecting ? "chevron-up" : "chevron-down"} size={18} color={c.muted} />
+            </Pressable>
+            {selecting && <View style={s.typeChips}>
+              {campusTypes.map(([value, label]) => {
+                const on = value === campusType;
+                return <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => { setCampusType(value); setSelecting(false); cityRef.current?.focus(); }} style={[s.typeChip, on && s.typeChipOn]}><Text style={[s.typeChipText, on && { color: c.white }]}>{label}</Text></Pressable>;
+              })}
+            </View>}
+          </View>
+          <Field inputRef={cityRef} label="City" value={city} onChangeText={setCity} maxLength={80} returnKeyType="next" autoCapitalize="words" onSubmitEditing={() => countRef.current?.focus()} blurOnSubmit={false} />
+          <Field inputRef={countRef} label="Estimated number of people who may join" value={estimatedJoinees} onChangeText={(v) => setEstimatedJoinees(v.replace(/\D/g, ""))} keyboardType="number-pad" maxLength={7} returnKeyType="next" onSubmitEditing={() => nameRef.current?.focus()} blurOnSubmit={false} />
+          <Field inputRef={nameRef} label="Your name" value={ambassadorName} onChangeText={setAmbassadorName} maxLength={60} returnKeyType="next" autoCapitalize="words" onSubmitEditing={() => instaRef.current?.focus()} blurOnSubmit={false} />
+          <Field inputRef={instaRef} label="Your Instagram username" value={instagram} onChangeText={setInstagram} autoCapitalize="none" autoCorrect={false} maxLength={31} returnKeyType="next" onSubmitEditing={() => notesRef.current?.focus()} blurOnSubmit={false} />
+          <Field inputRef={notesRef} label="Anything else? (optional)" value={notes} onChangeText={setNotes} maxLength={1000} multiline />
+          {!!error && <View style={{ marginBottom: 12 }}><Notice>{error}</Notice></View>}
+          <Button loading={busy} onPress={() => void submit()}>Submit application</Button>
+        </>}
+      </ScrollView>
+    </RevealContext.Provider>
+  </Sheet>;
+}
+
 export function CommunityPicker({
   visible,
   onClose,
@@ -617,9 +811,11 @@ export function CommunityPicker({
   visible: boolean;
   onClose: () => void;
 }) {
-  const query = useCommunities("all", "", visible);
+  const [communityType, setCommunityType] = useState<"interest" | "campus">("interest");
+  const query = useCommunities("all", "", visible, communityType);
   const manualRefresh = useManualRefresh();
   const items = query.data?.pages.flatMap((p) => p.items) ?? [];
+  const applyCampus = () => { onClose(); router.push("/communities?communityType=campus&apply=1"); };
   return (
     <Sheet
       visible={visible}
@@ -639,6 +835,12 @@ export function CommunityPicker({
           style={s.closeButton}
         />
       </View>
+      <Segmented
+        value={communityType}
+        onChange={(value) => setCommunityType(value === "campus" ? "campus" : "interest")}
+        options={[{ value: "interest", label: "Interest Groups" }, { value: "campus", label: "Campus Connect" }]}
+      />
+      {communityType === "campus" && items.length > 0 && <CampusAmbassadorPrompt onPress={applyCampus} />}
       {query.isPending && <Loading />}
       {query.error && (
         <View style={{ gap: 10 }}>
@@ -669,11 +871,15 @@ export function CommunityPicker({
         }}
         ListEmptyComponent={
           !query.isPending && !query.error ? (
-            <Empty
-              icon="people-outline"
-              title="Coming soon"
-              description="Communities are on their way. Pull down to refresh."
-            />
+            communityType === "campus" ? (
+              <CampusEmpty onApply={applyCampus} />
+            ) : (
+              <Empty
+                icon="people-outline"
+                title="Coming soon"
+                description="Communities are on their way. Pull down to refresh."
+              />
+            )
           ) : undefined
         }
       />
@@ -682,7 +888,7 @@ export function CommunityPicker({
         icon="grid-outline"
         onPress={() => {
           onClose();
-          router.push("/communities");
+          router.push(`/communities?communityType=${communityType}`);
         }}
       >
         Browse all communities
@@ -695,11 +901,16 @@ export function CommunityPicker({
 
 export function CommunitiesScreen() {
   const manualRefresh = useManualRefresh();
+  const params = useLocalSearchParams<{ communityType?: string; apply?: string }>();
+  const [communityType, setCommunityType] = useState<"interest" | "campus">(params.communityType === "campus" ? "campus" : "interest");
+  const [applying, setApplying] = useState(params.apply === "1");
   const [scope, setScope] = useState("all"),
     [search, setSearch] = useState("");
-  const query = useCommunities(scope, useDebounced(search));
+  const query = useCommunities(scope, useDebounced(search), true, communityType);
+  const hasItems = (query.data?.pages.flatMap((p) => p.items).length ?? 0) > 0;
   return (
     <Screen scroll={false}>
+      <CampusAmbassadorForm visible={applying} onClose={() => setApplying(false)} />
       <FlatList
         data={query.data?.pages.flatMap((p) => p.items) ?? []}
         keyExtractor={(item) => item.id}
@@ -725,11 +936,17 @@ export function CommunitiesScreen() {
                 />
               }
             />
+            <Segmented
+              value={communityType}
+              onChange={(value) => setCommunityType(value === "campus" ? "campus" : "interest")}
+              options={[{ value: "interest", label: "Interest Groups" }, { value: "campus", label: "Campus Connect" }]}
+            />
+            {communityType === "campus" && hasItems && <CampusAmbassadorPrompt onPress={() => setApplying(true)} />}
             <SearchBar
               label="Search communities"
               value={search}
               onChangeText={setSearch}
-              placeholder="Travel, food, fitness…"
+              placeholder={communityType === "campus" ? "Search campuses" : "Travel, food, fitness…"}
             />
             <Segmented
               value={scope}
@@ -760,7 +977,9 @@ export function CommunitiesScreen() {
         }}
         ListFooterComponent={query.isFetchingNextPage ? <Loading /> : undefined}
         ListEmptyComponent={
-          !query.isPending && !query.error ? (
+          !query.isPending && !query.error && communityType === "campus" && scope === "all" && !search.trim() ? (
+            <CampusEmpty onApply={() => setApplying(true)} />
+          ) : !query.isPending && !query.error ? (
             <Empty
               icon="people-outline"
               title={
@@ -1374,6 +1593,7 @@ function CommunityChat({
             >
               {!item.own && (
                 <MemberPhoto
+                  variant="avatar"
                   id={item.sender.photoId ?? undefined}
                   style={s.messageAvatar}
                 />
@@ -1590,6 +1810,7 @@ function CommunityChat({
           <View style={s.previewCard}>
             <View style={s.inlineRow}>
               <MemberPhoto
+                variant="avatar"
                 id={selected?.sender.photoId ?? undefined}
                 style={{ width: 26, height: 26, borderRadius: 13 }}
               />
@@ -2717,6 +2938,38 @@ export function CommunityReports() {
 /* -------------------------------- Styles -------------------------------- */
 
 const s = StyleSheet.create({
+  campusAmbassadorPrompt: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderWidth: 1,
+    borderColor: c.line,
+    borderRadius: 18,
+    backgroundColor: c.soft,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  campusPromptIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.white,
+  },
+  campusAmbassadorQuestion: { color: c.muted, fontSize: 12 },
+  campusAmbassadorAction: { color: c.teal, fontSize: 15, fontWeight: "700", marginTop: 1 },
+  campusEmpty: { alignItems: "center", gap: 14, paddingVertical: 28, paddingHorizontal: 8 },
+  campusEmptyIcon: { width: 96, height: 96, borderRadius: 48, alignItems: "center", justifyContent: "center", marginBottom: 4 },
+  campusEmptySpark: { position: "absolute", top: 6, right: 6, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: c.coralBright },
+  campusSteps: { alignSelf: "stretch", gap: 10, padding: 14, marginVertical: 4, borderRadius: 18, backgroundColor: c.soft, borderWidth: 1, borderColor: c.line },
+  campusStep: { flexDirection: "row", alignItems: "center", gap: 12 },
+  campusStepIcon: { width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center", backgroundColor: c.white },
+  typeSelect: { flexDirection: "row", alignItems: "center", minHeight: 50, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: c.line, backgroundColor: "#FFFBF7" },
+  typeChips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2 },
+  typeChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: c.line, backgroundColor: c.white },
+  typeChipOn: { backgroundColor: c.teal, borderColor: c.teal },
+  typeChipText: { fontSize: 13, color: c.charcoal },
   row: {
     flexDirection: "row",
     alignItems: "center",

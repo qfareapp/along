@@ -36,6 +36,7 @@ import { seedCommunities } from "./community-seed.js";
 import { cleanupCommunities } from "./community-notifications.js";
 import {
   Community,
+  CampusApplication,
   CommunityMembership,
   CommunityMessage,
   CommunityReaction,
@@ -93,6 +94,7 @@ async function connectDatabase() {
       await initializePlay();
       await Promise.all([
         Community.init(),
+        CampusApplication.init(),
         CommunityMembership.init(),
         CommunityMessage.init(),
         CommunityReaction.init(),

@@ -136,7 +136,7 @@ test("legacy activity documents without new fields remain viewable and joinable"
   await Activity.deleteOne({ _id: legacy.insertedId });
 });
 
-test("plan visibility includes discovery fallback members while preserving their preferences", async () => {
+test("plan visibility ignores dating preferences in Discover", async () => {
   await Profile.updateOne({ user: ids[0] }, { "preferences.maxAge": 24 });
   try {
     const feed = await get("activities/browse?category=food");
@@ -154,9 +154,10 @@ test("plan visibility includes discovery fallback members while preserving their
       { user: ids[1] },
       { "preferences.genders": ["man"] },
     );
+    // Dating preferences no longer hide plans in Discover.
     assert.equal(
       (await get("activities/browse?category=food")).body.data.total,
-      0,
+      1,
     );
   } finally {
     await Profile.updateOne({ user: ids[0] }, { "preferences.maxAge": 100 });
@@ -242,7 +243,7 @@ test("expiry, valid ongoing and recurring plans use the same rules for counts an
   });
 });
 
-test("blocks, suspensions, preferences and location hide plans and prevent interactions", async () => {
+test("blocks and suspensions hide plans, while preferences and location do not", async () => {
   await Block.create({ user: ids[1], target: ids[0] });
   assert.equal((await get("activities/browse")).body.data.total, 0);
   assert.equal((await get(`activities/${plan}`)).status, 404);
@@ -252,13 +253,13 @@ test("blocks, suspensions, preferences and location hide plans and prevent inter
   assert.equal((await get("activities/browse")).body.data.total, 0);
   await User.updateOne({ _id: ids[1] }, { status: "active" });
   await Profile.updateOne({ user: ids[1] }, { "preferences.genders": ["man"] });
-  assert.equal((await get("activities/browse")).body.data.total, 0);
+  assert.equal((await get("activities/browse")).body.data.total, 1);
   await Profile.updateOne(
     { user: ids[1] },
     { "preferences.genders": ["woman", "man"] },
   );
   await Profile.updateOne({ user: ids[1] }, { city: "Delhi" });
-  assert.equal((await get("activities/browse")).body.data.total, 0);
+  assert.equal((await get("activities/browse")).body.data.total, 1);
   await Profile.updateOne({ user: ids[1] }, { city: "Kolkata" });
 });
 

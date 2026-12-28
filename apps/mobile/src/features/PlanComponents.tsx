@@ -11,6 +11,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { card, text } from "../components/ui";
+import { sharePlan } from "../services/sharePlan";
 import { PlanTypeBadge, planTypeLabels } from "../components/PlanTypeBadge";
 import { MemberPhoto } from "./LiveDiscover";
 import { colors as c, shadow } from "../theme";
@@ -318,12 +319,12 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
     [error, setError] = useState("");
   const status = planStatus(plan);
   const group = plan.activityType === "group";
-  const when = `${planWhen(plan.startsAt)}${plan.recurring ? " \u00b7 Recurring" : ""}`;
+  const when = plan.recurring && plan.category === "commute" ? "Repeats weekly" : `${planWhen(plan.startsAt)}${plan.recurring ? " \u00b7 Recurring" : ""}`;
   // Plans happening today or tomorrow stand out from the rest.
   const soon = /^(Today|Tomorrow)/.test(when);
   const topic = categoryFilters[plan.category];
-  // The count includes the organiser, who is already shown at the top.
-  const others = Math.max(0, (plan.joinedCount ?? 0) - 1);
+  // Joined participants are counted separately from the organiser.
+  const others = Math.max(0, plan.joinedCount ?? 0);
   return (
     <View style={{ flex: 1, marginBottom: bleed ? 0 : 16 }}>
       <Pressable
@@ -367,6 +368,17 @@ export const PeoplePlanCard = memo(function PeoplePlanCard({
               </Text>
             </View>
           </View>
+          {!plan.privatePlan && <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Share ${plan.title}`}
+            hitSlop={8}
+            onPress={(event) => {
+              event.stopPropagation();
+              setError("");
+              void sharePlan(plan).catch(() => setError("Unable to share this plan. Please try again."));
+            }}
+            style={s.save}
+          ><Ionicons name="share-social-outline" size={18} color={c.teal} /></Pressable>}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={plan.saved ? "Unsave plan" : "Save plan"}

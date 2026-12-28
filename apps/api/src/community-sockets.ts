@@ -13,7 +13,7 @@ import { openConversation } from "./chat.js";
 import { chatEvents } from "./chat-events.js";
 
 /** Sockets carry invalidations, not message bodies: REST always reapplies blocks and history boundaries. */
-export function attachCommunitySockets(io: Server) {
+export function attachCommunitySockets(io: Server, options: { recheckMs?: number } = {}) {
   const namespace = io.of("/communities");
   namespace.use(async (socket, next) => {
     try {
@@ -129,17 +129,24 @@ export function attachCommunitySockets(io: Server) {
   const changed = (id: string) => {
     void publish(id).catch(() => {});
   };
-  const publishGroup = async (id: string) => {
+  const publishGroup = async (id: string, notify = true) => {
     const sockets = await namespace.in(`event:${id}`).fetchSockets();
     await Promise.all(
       sockets.map(async (socket) => {
         try {
           await verifyMemberToken(socket.data.token);
           await authorisePlanGroup(socket.data.userId, id);
-          socket.emit("event:changed", { groupId: id });
-        } catch {
-          await socket.leave(`event:${id}`);
-          socket.emit("event:access-revoked", { groupId: id });
+          if (notify) socket.emit("event:changed", { groupId: id });
+        } catch (error) {
+          const status = typeof error === "object" && error !== null && "status" in error ? (error as { status?: unknown }).status : undefined;
+          if (status === 401 || status === 403 || status === 404) {
+            await socket.leave(`event:${id}`);
+            socket.emit("event:access-revoked", { groupId: id });
+          } else {
+            // No chat update is emitted until authorization succeeds. Older clients can
+            // remain subscribed and recover automatically on the next check.
+            socket.emit("event:recheck", { groupId: id });
+          }
         }
       }),
     );
@@ -209,9 +216,10 @@ export function attachCommunitySockets(io: Server) {
           .map((r) => r.slice(6)),
       ),
     );
-    for (const id of groups) groupChanged(id);
+    // Periodically recheck access without broadcasting unchanged threads.
+    for (const id of groups) void publishGroup(id, false).catch(() => {});
     recheckChats();
-  }, 10000);
+  }, options.recheckMs ?? 10000);
   timer.unref();
   return () => {
     clearInterval(timer);

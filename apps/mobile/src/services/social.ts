@@ -7,10 +7,28 @@ export type SocialFeedItem =
   | { kind: "moment"; id: string; moment: Moment }
   | { kind: "plan"; id: string; plan: PlanRecord }
   | { kind: "sponsored"; id: string; event: SponsoredEvent };
+/** Screens an announcement button can open. Keys are validated by the API. */
+export const ctaRoutes: Record<string, string> = {
+  campus_connect: "/communities?communityType=campus",
+  campus_ambassador: "/communities?communityType=campus&apply=1",
+  communities: "/communities",
+  discover: "/(tabs)",
+  plans: "/(tabs)/plans",
+  chat: "/(tabs)/chat",
+  social: "/(tabs)/social",
+  experiences: "/experiences",
+  airport: "/airport",
+  play: "/play",
+  verify: "/verify",
+  profile: "/(tabs)/profile",
+};
 export type Moment = {
   id: string;
   own: boolean;
   canReply?: boolean;
+  /** Official Along announcement. */
+  official?: boolean;
+  cta?: { label: string; target: string };
   author: { id: string; name: string; photoId: string | null };
   type: "text" | "photo" | "question" | "along_now";
   text: string;
@@ -40,7 +58,7 @@ export type SocialSettings = {
   notifications: boolean;
 };
 export type SocialNotification = {
-  actor: { id: string; name: string; photoId?: string | null };
+  actor: { id: string; name: string; photoId?: string | null; official?: boolean };
   id: string;
   kind: string;
   momentId: string | null;

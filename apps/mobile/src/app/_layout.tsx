@@ -13,6 +13,7 @@ import { APP_MAX_WIDTH } from "../components/layout";
 import ScreenProtection from "../components/ScreenProtection";
 import { PushNotifications } from "../services/pushNotifications";
 import { AirportLifecycle } from "../components/AirportLifecycle";
+import { AppUpdatePrompt } from "../components/AppUpdatePrompt";
 import {
   AppErrorBoundary,
   ErrorReporting,
@@ -69,6 +70,7 @@ export default function RootLayout() {
               <MatchCelebration />
               <VerifyPrompt />
               <PhotoSafetyPrompt />
+              <AppUpdatePrompt />
             </View>
           </View>
         </SafeAreaProvider>

@@ -187,7 +187,7 @@ export function RecentActivity({
                   {item.plan.title}
                 </Text>
                 <View style={{ flex: 1 }} />
-                <Text numberOfLines={1} style={styles.planMeta}>
+                <Text numberOfLines={2} style={styles.planMeta}>
                   {item.plan.zone} · {when(item.plan.startsAt)}
                 </Text>
                 <Text style={styles.planTime}>{ago(item.at)}</Text>
@@ -230,8 +230,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   card: {
-    width: 150,
-    height: 190,
+    width: 156,
+    height: 236,
     borderRadius: 18,
     overflow: "hidden",
     backgroundColor: c.soft,
@@ -284,6 +284,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: c.line,
     gap: 8,
+    paddingBottom: 14,
   },
   planBadge: {
     alignSelf: "flex-start",

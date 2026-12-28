@@ -8,6 +8,7 @@ import { requireVerifiedIdentity } from "./identity-required.js";
 import { Activity, ActivityInterest, Profile, Report, User } from "./models.js";
 import {
   Community,
+  CampusApplication,
   CommunityMembership,
   CommunityMessage,
   CommunityReaction,
@@ -122,9 +123,32 @@ export function communitiesRouter() {
       error: { message: "Please wait a moment before trying again." },
     },
   });
+  const applicationLimit = rateLimit({ windowMs: 3600000, limit: 5, keyGenerator: (req) => (req as AuthedRequest).userId!, message: { error: { message: "Please wait before submitting another application." } } });
+  router.get("/campus-applications/mine", async (req: AuthedRequest, res) => {
+    const application = await CampusApplication.findOne({ applicant: req.userId }).sort({ createdAt: -1 }).select("campusName status community createdAt").lean();
+    res.json({ data: application });
+  });
+  router.post("/campus-applications", applicationLimit, async (req: AuthedRequest, res) => {
+    const input = z.object({
+      campusName: z.string().trim().min(3).max(60),
+      campusType: z.enum(["engineering_college", "university", "medical_college", "management_college", "other_college", "it_firm", "manufacturing", "consultancy", "corporate_office", "business_park", "coworking", "other"]),
+      city: z.string().trim().min(2).max(80),
+      estimatedJoinees: z.number().int().min(1).max(1000000),
+      ambassadorName: z.string().trim().min(2).max(60),
+      instagram: z.string().trim().regex(/^@?[A-Za-z0-9._]{1,30}$/).transform(value => value.replace(/^@/, "").toLowerCase()),
+      notes: z.string().trim().max(1000).default(""),
+    }).strict().parse(req.body);
+    try {
+      const application = await CampusApplication.create({ ...input, applicant: req.userId });
+      res.status(201).json({ data: { id: String(application._id), status: application.status } });
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000) throw fail(409, "You already have a pending campus application.");
+      throw error;
+    }
+  });
   router.get("/", async (req: AuthedRequest, res) => {
     const p = pageInput
-      .extend({ scope: z.enum(["all", "mine", "suggested"]).default("all") })
+      .extend({ scope: z.enum(["all", "mine", "suggested"]).default("all"), communityType: z.enum(["interest", "campus"]).default("interest") })
       .parse(req.query);
     const mine = await CommunityMembership.find({ user: req.userId }).lean();
     const restricted = mine
@@ -133,6 +157,7 @@ export function communitiesRouter() {
     const filter: Record<string, unknown> = {
       status: "active",
       visibility: "public",
+      communityType: p.communityType === "interest" ? { $in: ["interest", null] } : "campus",
       _id: { $nin: restricted },
     };
     if (p.scope === "mine")
@@ -185,6 +210,7 @@ export function communitiesRouter() {
         icon: c.icon,
         coverImage: c.coverImage,
         category: c.category,
+        communityType: c.communityType ?? "interest",
         memberCount: c.memberCount,
         upcomingEvents:
           counts.find((a) => String(a._id) === String(c._id))?.count ?? 0,
@@ -634,6 +660,7 @@ export function communitiesRouter() {
         title: z.string().trim().min(3).max(100),
         startsAt: z.iso.datetime(),
         zone: z.string().max(100).default(""),
+        venuePlaceId: z.string().regex(/^[A-Za-z0-9_-]{1,255}$/).optional(),
       })
       .parse(req.query);
     const words = p.title
@@ -653,7 +680,7 @@ export function communitiesRouter() {
             $lte: new Date(+new Date(p.startsAt) + 86400000),
           },
           title: new RegExp(words.join("|"), "i"),
-          ...(p.zone ? { zone: new RegExp(escapeSearch(p.zone), "i") } : {}),
+          ...(p.venuePlaceId ? { venuePlaceId: p.venuePlaceId } : p.zone ? { zone: new RegExp(escapeSearch(p.zone), "i") } : {}),
         },
       ],
     })

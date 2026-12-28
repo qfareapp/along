@@ -25,7 +25,7 @@ import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useQuery } from "@tanstack/react-query";
-import { apiPhoto } from "../services/api";
+import { apiPhoto, ApiError } from "../services/api";
 import { type MemberCard, type SwipeAction } from "../services/discovery";
 import { colors as c, shadow } from "../theme";
 import { VIBES } from "../services/onboarding";
@@ -35,6 +35,7 @@ type MemberPhotoProps = {
   id?: string;
   path?: string;
   resizeMode?: "cover" | "contain";
+  variant?: "avatar";
   style: StyleProp<ImageStyle>;
   /** Reports the loaded photo's width / height so callers can size to it. */
   onAspectRatio?: (ratio: number) => void;
@@ -66,27 +67,26 @@ function PrivateMemberPhoto({
   path,
   style,
   resizeMode = "cover",
+  variant,
   onAspectRatio,
 }: MemberPhotoProps) {
   const [source, setSource] = useState<ImageSourcePropType | null>(null),
     [failed, setFailed] = useState(false),
     [attempt, setAttempt] = useState(0);
+  const photoPath = path ?? (variant === "avatar" && id ? `/profile/photos/${encodeURIComponent(id)}?variant=avatar` : undefined);
   const photo = useQuery({
-    queryKey: ["member-photo", path ?? id, attempt],
+    queryKey: ["member-photo", photoPath ?? id, attempt],
     enabled: !!(id || path),
-    queryFn: ({ signal }) => loadMemberPhoto(id ?? "", signal, path),
+    queryFn: ({ signal }) => loadMemberPhoto(id ?? "", signal, photoPath),
     staleTime: 300000,
-    gcTime: 300000,
+    gcTime: variant === "avatar" ? 900000 : 300000,
     retry: false,
   });
   useEffect(() => {
     if (!photo.data) return;
     let cancelled = false;
     let objectUrl: string | undefined;
-    if (typeof photo.data === "string") {
-      const uri = photo.data;
-      void Promise.resolve().then(() => { if (!cancelled) setSource({ uri }); });
-    } else {
+    if (typeof photo.data !== "string") {
       objectUrl = URL.createObjectURL(photo.data);
       const uri = objectUrl;
       void Promise.resolve().then(() => { if (!cancelled) setSource({ uri }); });
@@ -96,7 +96,8 @@ function PrivateMemberPhoto({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [photo.data]);
-  const displaySource = typeof photo.data === "string" ? { uri: photo.data } : source;
+  const accessRevoked = photo.error instanceof ApiError && [401, 403, 404].includes(photo.error.status);
+  const displaySource = !photo.data || accessRevoked ? null : typeof photo.data === "string" ? { uri: photo.data } : source;
   return (
     <View style={[style, { backgroundColor: c.peach, overflow: "hidden" }]}>
       {displaySource && !failed ? (
@@ -127,7 +128,7 @@ function PrivateMemberPhoto({
         <View
           style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
         >
-          {failed || photo.isError ? (
+          {failed || photo.isError || accessRevoked ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Retry profile photo"
@@ -139,11 +140,13 @@ function PrivateMemberPhoto({
               }}
               style={{ alignItems: "center", padding: 8, gap: 5 }}
             >
-              <Ionicons name="refresh-outline" size={26} color={c.teal} />
-              <Text style={{ color: c.teal, fontSize: 11 }}>Retry photo</Text>
+              <Ionicons name="refresh-outline" size={variant === "avatar" ? 16 : 26} color={c.teal} />
+              {variant !== "avatar" && <Text style={{ color: c.teal, fontSize: 11 }}>Retry photo</Text>}
             </Pressable>
           ) : !(id || path) ? (
-            <Ionicons name="person-outline" size={48} color={c.teal} />
+            <Ionicons name="person-outline" size={variant === "avatar" ? 18 : 48} color={c.teal} />
+          ) : variant === "avatar" ? (
+            <Ionicons name="person-outline" size={18} color={c.teal} />
           ) : (
             <ActivityIndicator color={c.teal} />
           )}

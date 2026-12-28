@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import express, { Router, type Response, type NextFunction } from "express";
 import mongoose from "mongoose";
 import crypto from "node:crypto";
@@ -841,9 +842,14 @@ export function onboardingRouter() {
       )
         throw fail(404, "Photo unavailable.");
     }
-    const bytes = photo.cloudinaryPublicId
-      ? await readCloudinaryPhoto(photo.cloudinaryPublicId)
+    const thumbnail = req.query.variant === "avatar";
+    let bytes = photo.cloudinaryPublicId
+      ? await readCloudinaryPhoto(photo.cloudinaryPublicId, { thumbnail })
       : photo.bytes;
+    if (thumbnail && !photo.cloudinaryPublicId && bytes) {
+      try { bytes = await sharp(bytes).resize(160, 160, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer(); }
+      catch { /* Keep older images available if they cannot be resized. */ }
+    }
     res
       .set({
         "Content-Type": "image/jpeg",

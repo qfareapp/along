@@ -11,6 +11,7 @@ const community = new Schema(
     slug: { type: String, required: true, unique: true },
     description: { type: String, required: true, maxlength: 1000 },
     category: { type: String, required: true },
+    communityType: { type: String, enum: ["interest", "campus"], default: "interest", index: true },
     icon: { type: String, default: "people-outline" },
     coverImage: { type: String, maxlength: 1000 },
     rules: {
@@ -36,6 +37,23 @@ const community = new Schema(
   options,
 );
 export const Community = mongoose.model("Community", community);
+const campusApplication = new Schema({
+  applicant: ref("User"),
+  campusName: { type: String, required: true, maxlength: 60 },
+  campusType: { type: String, required: true, enum: ["engineering_college", "university", "medical_college", "management_college", "other_college", "it_firm", "manufacturing", "consultancy", "corporate_office", "business_park", "coworking", "other"] },
+  city: { type: String, required: true, maxlength: 80 },
+  estimatedJoinees: { type: Number, required: true, min: 1, max: 1000000 },
+  ambassadorName: { type: String, required: true, maxlength: 60 },
+  instagram: { type: String, required: true, maxlength: 30 },
+  notes: { type: String, maxlength: 1000, default: "" },
+  status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending" },
+  community: { type: Schema.Types.ObjectId, ref: "Community" },
+  reviewedBy: { type: Schema.Types.ObjectId, ref: "User" },
+  reviewedAt: Date,
+}, options);
+campusApplication.index({ applicant: 1, status: 1 }, { unique: true, partialFilterExpression: { status: "pending" } });
+campusApplication.index({ status: 1, createdAt: 1 });
+export const CampusApplication = mongoose.model("CampusApplication", campusApplication);
 const membership = new Schema(
   {
     community: ref("Community"),

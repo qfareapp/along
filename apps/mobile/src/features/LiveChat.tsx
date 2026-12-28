@@ -189,6 +189,7 @@ export function LiveChatList() {
                       style={s.freshRing}
                     >
                       <MemberPhoto
+                        variant="avatar"
                         id={r.member.photoId ?? undefined}
                         style={s.fresh}
                       />
@@ -245,6 +246,7 @@ function ThreadRow({ row }: { row: ConversationSummary }) {
       ]}
     >
       <MemberPhoto
+        variant="avatar"
         id={row.member.photoId ?? undefined}
         style={[
           s.threadAvatar,
@@ -525,6 +527,7 @@ export function LiveConversation({ id }: { id?: string }) {
             style={[s.row, { flex: 1, gap: 10 }]}
           >
             <MemberPhoto
+              variant="avatar"
               id={member.photoId ?? undefined}
               style={s.headAvatar}
             />
@@ -693,6 +696,7 @@ export function LiveConversation({ id }: { id?: string }) {
                   >
                     {!msg.own && (
                       <MemberPhoto
+                        variant="avatar"
                         id={member.photoId ?? undefined}
                         style={s.bubbleAvatar}
                       />

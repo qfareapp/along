@@ -225,6 +225,12 @@ export function PushNotifications() {
       router.push(`/plan-group?id=${data.groupId}`);
     else if (data.kind === "community" && validId(data.communityId))
       router.push(`/community?id=${data.communityId}`);
+    else if (
+      data.kind === "announcement" &&
+      validId(data.momentId) &&
+      validId(data.authorId)
+    )
+      router.push(`/moment?id=${data.momentId}&author=${data.authorId}`);
     else if (data.kind === "notice" && validId(data.communityId))
       router.push("/community-updates");
     else router.push("/notifications");

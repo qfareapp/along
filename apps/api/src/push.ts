@@ -42,7 +42,7 @@ const jobSchema = new Schema(
     device: ref("PushDevice"),
     kind: {
       type: String,
-      enum: ["message", "group", "notice", "community", "community_notice", "experience"],
+      enum: ["message", "group", "notice", "community", "community_notice", "experience", "announcement"],
       required: true,
     },
     target: Schema.Types.ObjectId,
@@ -70,7 +70,7 @@ export async function enqueuePush(
     key: string;
     user: string;
     actor: string;
-    kind?: "message" | "group" | "notice" | "community" | "community_notice" | "experience";
+    kind?: "message" | "group" | "notice" | "community" | "community_notice" | "experience" | "announcement";
     target?: string;
     message?: string;
   },
@@ -217,6 +217,31 @@ async function payloadFor(job: Job) {
       channelId: "updates",
       priority: "default",
       data: { kind: "notice", recipientId, communityId: String(job.target) },
+    };
+  }
+  if (job.kind === "announcement") {
+    const { SocialMoment } = await import("./social-models.js");
+    const moment = await SocialMoment.findOne({
+      _id: job.target,
+      official: true,
+      status: "active",
+      expiresAt: { $gt: new Date() },
+    })
+      .select("text caption")
+      .lean();
+    if (!moment) return null;
+    return {
+      ...base,
+      title: "Along",
+      body: (moment.text || moment.caption || "New announcement from Along").slice(0, 140),
+      channelId: "updates",
+      priority: "default",
+      data: {
+        kind: "announcement",
+        recipientId,
+        momentId: String(job.target),
+        authorId: String(job.actor),
+      },
     };
   }
   if (job.kind === "notice")

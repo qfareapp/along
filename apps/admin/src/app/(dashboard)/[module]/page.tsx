@@ -3,6 +3,7 @@ import { Categories } from "@/components/categories";
 import { Matching } from "@/components/matching";
 import { Roles, Settings, SystemHealth } from "@/components/operations";
 import { Resource } from "@/components/resource";
+import { Announcements } from "@/components/announcements";
 import { SocialModeration } from "@/components/social";
 import { AlongPlayAdmin } from "@/components/play";
 import { AirportManagement } from "@/components/airports";
@@ -13,6 +14,7 @@ export default async function ModulePage({
   params: Promise<{ module: string }>;
 }) {
   const { module } = await params;
+  if (module === "announcements") return <Announcements />;
   if (module === "social") return <SocialModeration />;
   if (module === "along-play") return <AlongPlayAdmin />;
   if (module === "airports") return <AirportManagement />;

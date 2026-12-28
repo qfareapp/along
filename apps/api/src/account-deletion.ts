@@ -47,6 +47,7 @@ import { removeChatAttachment } from "./chat-storage.js";
 import {
   Community,
   CommunityMembership,
+  CampusApplication,
   CommunityMessage,
   CommunityReaction,
   CommunityNotice,
@@ -336,6 +337,7 @@ export async function eraseAccount(userId: string, now = new Date()) {
       { session },
     );
     await CommunityMembership.deleteMany({ user: user._id }, { session });
+    await CampusApplication.deleteMany({ applicant: user._id }, { session });
     await CommunityNotice.deleteMany(
       { $or: [{ recipient: user._id }, { actor: user._id }] },
       { session },

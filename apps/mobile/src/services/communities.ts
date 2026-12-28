@@ -16,6 +16,7 @@ export type Community = {
   description: string;
   icon: string;
   category: string;
+  communityType?: "interest" | "campus";
   coverImage?: string;
   rules?: string;
   memberCount: number;
@@ -50,15 +51,15 @@ export const communityWrite = <T = unknown>(
     method,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
-export function useCommunities(scope = "all", search = "", enabled = true) {
+export function useCommunities(scope = "all", search = "", enabled = true, communityType: "interest" | "campus" = "interest") {
   const completion = useCompletion();
   return useInfiniteQuery({
-    queryKey: ["communities", scope, search],
+    queryKey: ["communities", scope, search, communityType],
     initialPageParam: "",
     enabled: enabled && !demoMode && !!completion.data?.activated,
     queryFn: ({ pageParam }) =>
       api<CommunityPage<Community>>(
-        `/communities?scope=${scope}&q=${encodeURIComponent(search)}${pageParam ? `&cursor=${pageParam}` : ""}`,
+        `/communities?scope=${scope}&communityType=${communityType}&q=${encodeURIComponent(search)}${pageParam ? `&cursor=${pageParam}` : ""}`,
       ),
     getNextPageParam: (page) => page.next ?? undefined,
     staleTime: 15000,
@@ -172,8 +173,15 @@ export function useEventGroupLive(id: string, enabled: boolean) {
     });
     socket.on("disconnect", () => setConnected(false));
     socket.on("connect_error", () => setConnected(false));
-    socket.on("event:changed", changed);
     let revoked = false;
+    let disposed = false;
+    socket.on("event:changed", changed);
+    socket.on("event:recheck", () => {
+      // REST can refresh an expired token and distinguishes temporary failures from revocation.
+      void client.invalidateQueries({ queryKey: ["plan-group", id] }).finally(() => {
+        if (!revoked && !disposed) { socket.disconnect(); socket.connect(); }
+      });
+    });
     const retry = setInterval(() => {
       if (!revoked && !socket.connected) socket.connect();
     }, 15000);
@@ -185,6 +193,7 @@ export function useEventGroupLive(id: string, enabled: boolean) {
       socket.disconnect();
     });
     return () => {
+      disposed = true;
       clearInterval(retry);
       if (changeTimer) clearTimeout(changeTimer);
       socket.disconnect();

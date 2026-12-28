@@ -63,11 +63,12 @@ import {
   useMomentTray,
   useSocialNotifications,
   socialWrite,
+  ctaRoutes,
 } from "../services/social";
 import { colors as c } from "../theme";
 import { useAppLayout } from "../components/layout";
 import { timeAgo } from "./Likes";
-import { PeoplePlanCard } from "./PlanComponents";
+import { SocialPlanCard } from "./SocialPlanCard";
 import { CommunityFab, CommunityPicker } from "./Communities";
 import type { Event as SponsoredEvent } from "./Experiences";
 
@@ -376,6 +377,7 @@ function SocialHome() {
                   key={m.author.id}
                   name={m.author.name}
                   photoId={m.author.photoId ?? undefined}
+                  official={m.official}
                   viewed={m.viewed}
                   hasMoment
                   onPress={() =>
@@ -486,20 +488,7 @@ function SocialHome() {
           item.kind === "moment" ? (
             <MomentFeedCard moment={item.moment} now={now} />
           ) : item.kind === "plan" ? (
-            <View style={{ marginBottom: 6 }}>
-              <View
-                style={[
-                  s.row,
-                  { gap: 6, marginBottom: 8, paddingHorizontal: 14 },
-                ]}
-              >
-                <Ionicons name="calendar-outline" size={14} color={c.teal} />
-                <Text style={[text.label, { color: c.teal, fontSize: 12 }]}>
-                  Plan
-                </Text>
-              </View>
-              <PeoplePlanCard plan={item.plan} bleed />
-            </View>
+            <SocialPlanCard plan={item.plan} />
           ) : null
         }
         ListEmptyComponent={
@@ -874,9 +863,30 @@ function SocialHome() {
     </Screen>
   );
 }
+/** Member photo, or the Along app icon for the official Along account. */
+function AuthorPhoto({
+  official,
+  id,
+  style,
+}: {
+  official?: boolean;
+  id?: string;
+  style: React.ComponentProps<typeof MemberPhoto>["style"];
+}) {
+  if (!official) return <MemberPhoto id={id} style={style} />;
+  return (
+    <Image
+      accessibilityLabel="Along"
+      source={require("../../assets/icon.png")}
+      resizeMode="cover"
+      style={[style as object, { backgroundColor: c.teal, overflow: "hidden" }]}
+    />
+  );
+}
 export function MomentAvatar({
   name,
   photoId,
+  official = false,
   viewed,
   own = false,
   hasMoment = false,
@@ -886,12 +896,14 @@ export function MomentAvatar({
   photoId?: string;
   viewed?: boolean;
   own?: boolean;
+  official?: boolean;
   hasMoment?: boolean;
   onPress: () => void;
 }) {
   const photo = (
     <View style={{ padding: 3, borderRadius: 40, backgroundColor: c.ivory }}>
-      <MemberPhoto
+      <AuthorPhoto
+        official={official}
         id={photoId}
         style={{ width: 62, height: 62, borderRadius: 31 }}
       />
@@ -1281,7 +1293,8 @@ function MomentFeedCard({ moment, now }: { moment: Moment; now: number }) {
                 moment.viewed || moment.own ? "#FFFFFFAA" : c.coralBright,
             }}
           >
-            <MemberPhoto
+            <AuthorPhoto
+              official={moment.official}
               id={moment.author.photoId ?? undefined}
               style={{ width: 34, height: 34, borderRadius: 17 }}
             />
@@ -1289,6 +1302,7 @@ function MomentFeedCard({ moment, now }: { moment: Moment; now: number }) {
           <View style={{ flexShrink: 1 }}>
             <Text numberOfLines={1} style={s.overlayName}>
               {moment.own ? "You" : moment.author.name}
+              {moment.official ? "  ✓ Official" : ""}
             </Text>
             <Text numberOfLines={1} style={s.overlaySub}>
               {timeAgo(moment.publishedAt)} · {hoursLeft}h left
@@ -1325,12 +1339,29 @@ function MomentFeedCard({ moment, now }: { moment: Moment; now: number }) {
           <Ionicons name="chevron-forward" size={17} color={c.teal} />
         </Pressable>
       )}
+      {moment.cta && (
+        <View style={{ paddingHorizontal: 14 }}>
+          <MomentCta moment={moment} />
+        </View>
+      )}
       {report && !moment.own && (
         <View style={{ paddingHorizontal: 14 }}>
           <MomentMenu moment={moment} reportOnly />
         </View>
       )}
     </View>
+  );
+}
+function MomentCta({ moment }: { moment: Moment }) {
+  const route = moment.cta ? ctaRoutes[moment.cta.target] : undefined;
+  if (!moment.cta || !route) return null;
+  return (
+    <Button
+      icon="arrow-forward-circle-outline"
+      onPress={() => router.push(route as never)}
+    >
+      {moment.cta.label}
+    </Button>
   );
 }
 function MomentActions({
@@ -2489,7 +2520,7 @@ export function MomentViewer() {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Open ${moment.author.name}'s profile`}
-        disabled={moment.own}
+        disabled={moment.own || moment.official}
         onPress={() => router.push(`/person?id=${moment.author.id}`)}
         style={({ pressed }) => [
           s.row,
@@ -2497,11 +2528,15 @@ export function MomentViewer() {
           pressed && { opacity: 0.7 },
         ]}
       >
-        <MemberPhoto
+        <AuthorPhoto
+          official={moment.official}
           id={moment.author.photoId ?? undefined}
           style={{ width: 36, height: 36, borderRadius: 18 }}
         />
         <Text style={text.label}>{moment.author.name}</Text>
+        {moment.official && (
+          <Ionicons name="checkmark-circle" color="#1597F5" size={16} />
+        )}
       </Pressable>
       <View style={[s.row, { marginVertical: 18, gap: 4 }]}>
         {(sequence.length ? sequence : [moment]).map((m, i) => (
@@ -2568,12 +2603,13 @@ export function MomentViewer() {
       ) : (
         <>
           <MomentActions moment={moment} />
-          {moment.canReply === false ? (
+          {moment.cta && <MomentCta moment={moment} />}
+          {moment.canReply === false && !moment.official ? (
             <Notice>
               Match with this person through Discover to reply privately or make
               a plan.
             </Notice>
-          ) : (
+          ) : moment.official ? null : (
             <>
               <Field
                 label="Reply privately"
@@ -2942,14 +2978,16 @@ export function SocialUpdates() {
           ]}
         >
           <View style={[s.row, { alignItems: "flex-start", gap: 12 }]}>
-            <MemberPhoto
+            <AuthorPhoto
+              official={n.actor.official}
               id={n.actor.photoId ?? undefined}
-              resizeMode="cover"
               style={{ width: 46, height: 46, borderRadius: 23 }}
             />
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={text.label}>{n.actor.name}</Text>
-              <Text style={text.body}>{labels[n.kind]}</Text>
+              <Text style={text.body}>
+                {n.actor.official ? "posted an announcement" : labels[n.kind]}
+              </Text>
               <Text style={text.muted}>{timeAgo(n.createdAt)}</Text>
             </View>
           </View>

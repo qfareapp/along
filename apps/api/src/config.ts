@@ -9,6 +9,8 @@ const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   MONGODB_URI: z.string().optional(),
+  GOOGLE_PLACES_API_KEY: z.preprocess(v => v === "" ? undefined : v, z.string().trim().min(1).optional()),
+  GOOGLE_MAPS_STATIC_API_KEY: z.preprocess(v => v === "" ? undefined : v, z.string().trim().min(1).optional()),
   PUSH_NOTIFICATIONS_ENABLED: z
     .enum(["true", "false"])
     .default("false")

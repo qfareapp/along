@@ -5,6 +5,21 @@ const ref = (name: string) => ({
   required: true,
 });
 const options = { timestamps: true } as const;
+/** Features an announcement button may open. The app maps each key to a screen. */
+export const ctaTargets = [
+  "campus_connect",
+  "campus_ambassador",
+  "communities",
+  "discover",
+  "plans",
+  "chat",
+  "social",
+  "experiences",
+  "airport",
+  "play",
+  "verify",
+  "profile",
+] as const;
 const moment = new Schema(
   {
     author: ref("User"),
@@ -32,6 +47,19 @@ const moment = new Schema(
     allowed: [{ type: Schema.Types.ObjectId, ref: "User" }],
     excluded: [{ type: Schema.Types.ObjectId, ref: "User" }],
     allowReshare: { type: Boolean, default: false },
+    /** Official Along announcement, posted from the admin panel and visible to every member. */
+    official: { type: Boolean, default: false },
+    /** Optional call-to-action button on official announcements. */
+    cta: {
+      type: new Schema(
+        {
+          label: { type: String, maxlength: 30, required: true },
+          target: { type: String, enum: ctaTargets, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     category: String,
     publishedAt: { type: Date, required: true },
     expiresAt: { type: Date, required: true },
@@ -45,6 +73,7 @@ const moment = new Schema(
 );
 moment.index({ author: 1, status: 1, expiresAt: 1, _id: -1 });
 moment.index({ status: 1, expiresAt: 1 });
+moment.index({ official: 1, status: 1, expiresAt: 1, _id: -1 });
 export const SocialMoment = mongoose.model("SocialMoment", moment);
 const reaction = new Schema(
   {

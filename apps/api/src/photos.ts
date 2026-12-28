@@ -75,7 +75,7 @@ export async function deleteCloudinaryPhoto(publicId: string) {
     throw fail("Cloudinary could not remove the photo. Please retry.");
   }
 }
-export async function readCloudinaryPhoto(publicId: string) {
+export async function readCloudinaryPhoto(publicId: string, options?: { thumbnail?: boolean }) {
   // The signed delivery URL stays on the API. Eligibility and block checks run before calling this function.
   const url = cloudinary.url(publicId, {
     ...credentials(),
@@ -84,6 +84,7 @@ export async function readCloudinaryPhoto(publicId: string) {
     type: "authenticated",
     resource_type: "image",
     format: "jpg",
+    ...(options?.thumbnail ? { width: 160, height: 160, crop: "limit", quality: "auto:good" } : {}),
   });
   try {
     const response = await fetch(url, {
@@ -93,6 +94,8 @@ export async function readCloudinaryPhoto(publicId: string) {
     if (!response.ok) throw new Error();
     return Buffer.from(await response.arrayBuffer());
   } catch {
+    // Some Cloudinary accounts restrict derived transformations. Preserve photo availability.
+    if (options?.thumbnail) return readCloudinaryPhoto(publicId);
     throw fail("Your photo could not be loaded from Cloudinary. Please retry.");
   }
 }
