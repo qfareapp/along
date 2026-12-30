@@ -12,7 +12,8 @@ export async function api<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const uploadAnnouncement = path === "/social/announcements" && options.method === "POST";
+  const timeout = setTimeout(() => controller.abort(), uploadAnnouncement ? 75000 : 15000);
   try {
     const response = await fetch(`/api/admin${path}`, {
       ...options,
@@ -26,9 +27,11 @@ export async function api<T>(
       },
     });
     if (response.status === 204) return undefined as T;
+    if (response.status === 413)
+      throw new ApiError("The upload is too large. Choose smaller photos and try again.", 413);
     const invalidResponse = () =>
       new ApiError(
-        "The admin API returned an invalid response. Check that ALONG_API_URL points to the Express API service and that it is running.",
+        "The admin server returned an unexpected response. Check the connection and server logs.",
         502,
       );
     if (!response.headers.get("content-type")?.includes("application/json"))

@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { prepareAnnouncementPhoto } from "@/lib/announcementPhoto";
 import { Button } from "./ui/button";
 import { Empty, ErrorState, Loading } from "./common";
 type Announcement = {
@@ -88,7 +89,8 @@ export function Announcements() {
         form.set("ctaTarget", ctaTarget);
         form.set("ctaLabel", ctaLabel.trim());
       }
-      files.forEach((f) => form.append("photo", f));
+      // Sequential processing limits memory use for large photos. The server still validates every upload.
+      for (const file of files) form.append("photo", await prepareAnnouncementPhoto(file));
       await api("/social/announcements", { method: "POST", body: form });
       setText("");
       setCaption("");
@@ -101,7 +103,10 @@ export function Announcements() {
       setNotify(false);
       await client.invalidateQueries({ queryKey: ["announcements"] });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not publish.");
+      const uncertain = (err instanceof ApiError && [502, 503, 504].includes(err.status)) || err instanceof TypeError;
+      setError((err instanceof Error ? err.message : "Could not publish.") +
+        (uncertain ? " Check Recent announcements before trying again; the request may have completed." : ""));
+      if (uncertain) void client.invalidateQueries({ queryKey: ["announcements"] });
     } finally {
       setBusy(false);
     }

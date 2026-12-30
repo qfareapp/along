@@ -28,7 +28,9 @@ async function proxy(
           : Buffer.from(await request.arrayBuffer()),
         cache: "no-store",
         redirect: "manual",
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(
+          request.method === "POST" && path.join("/") === "social/announcements" ? 60000 : 15000,
+        ),
       },
     );
     if (
