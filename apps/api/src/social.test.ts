@@ -199,9 +199,10 @@ test("mixed Social feed includes live plans and statuses, paginates both togethe
   );
 });
 
-test("missing plan location does not prevent reading status updates", async () => {
+test("missing viewer location keeps status updates and unrestricted plans visible", async () => {
   const moment = await publish("bob");
-  await socialPlan("bob");
+  const plan = await socialPlan("bob");
+  await socialPlan("bob", { audience: { minAge: 18, maxAge: 100, gender: "both", maxDistanceKm: 10 } });
   await Profile.updateOne(
     { user: users.alice },
     {
@@ -213,7 +214,7 @@ test("missing plan location does not prevent reading status updates", async () =
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.deepEqual(
     result.body.data.items.map((item: { id: string }) => item.id),
-    [moment],
+    [String(plan._id), moment],
   );
 });
 
@@ -236,7 +237,7 @@ test("Social plans follow Matches/Discover scope and do not expire after 24 hour
   assert.equal(
     (await get("alice", "feed?includePlans=true&scope=discover")).body.data
       .items.length,
-    1,
+    2,
   );
 });
 
@@ -274,13 +275,13 @@ test("Discover shows Both plans to eligible men and women independently of datin
     assert.equal(response.status, 200, JSON.stringify(response.body));
     assert.deepEqual(
       response.body.data.items.map((item: { id: string }) => item.id),
-      [String(plan._id)],
+      [String(plan._id), moment],
     );
     assert.equal(
       (await get(who, "feed?includePlans=true&scope=matches")).body.data.items.length,
       0,
     );
-    assert.equal((await get(who, `moments/${moment}`)).status, 404);
+    assert.equal((await get(who, `moments/${moment}`)).status, 200);
     const detail = await request(app)
       .get(`/api/v1/activities/${plan._id}`)
       .set(auth(who));
@@ -443,7 +444,7 @@ test("Social plans disappear when muted, hidden, blocked, suspended or Social is
   );
 });
 
-test("feed toggle adds only preference-compatible, explicitly Discover-shared Moments and tray authors", async () => {
+test("feed toggle adds explicitly Discover-shared Moments and tray authors", async () => {
   const matched = await publish("bob");
   const discover = await publish("outsider", { audience: "discover" });
   const privateMoment = await publish("outsider");
@@ -491,7 +492,7 @@ test("feed toggle adds only preference-compatible, explicitly Discover-shared Mo
   assert.equal((await get("bob", "tray?scope=invalid")).status, 400);
 });
 
-test("Discover updates obey age, gender, reciprocal preferences, city and saved distance without swipe exclusions", async () => {
+test("Discover updates remain visible regardless of age, gender, preferences, city, distance or swipe history", async () => {
   const moment = await publish("outsider", { audience: "discover" });
   const hasMoment = async () =>
     (await get("bob", "feed?scope=discover")).body.data.items.some(
@@ -505,13 +506,13 @@ test("Discover updates obey age, gender, reciprocal preferences, city and saved 
   });
   assert.equal(await hasMoment(), true);
   await Profile.updateOne({ user: users.bob }, { "preferences.maxAge": 20 });
-  assert.equal(await hasMoment(), false);
-  assert.equal((await get("bob", `moments/${moment}`)).status, 404);
+  assert.equal(await hasMoment(), true);
+  assert.equal((await get("bob", `moments/${moment}`)).status, 200);
   await Profile.updateOne(
     { user: users.bob },
     { "preferences.maxAge": 100, "preferences.genders": ["man"] },
   );
-  assert.equal(await hasMoment(), false);
+  assert.equal(await hasMoment(), true);
   await Profile.updateOne(
     { user: users.bob },
     { "preferences.genders": ["woman"] },
@@ -520,7 +521,7 @@ test("Discover updates obey age, gender, reciprocal preferences, city and saved 
     { user: users.outsider },
     { "preferences.genders": ["man"] },
   );
-  assert.equal(await hasMoment(), false);
+  assert.equal(await hasMoment(), true);
   await Profile.updateOne(
     { user: users.outsider },
     {
@@ -529,7 +530,7 @@ test("Discover updates obey age, gender, reciprocal preferences, city and saved 
       approximateLocation: { type: "Point", coordinates: [88.37, 22.57] },
     },
   );
-  assert.equal(await hasMoment(), false);
+  assert.equal(await hasMoment(), true);
   await Profile.updateOne(
     { user: users.bob },
     {
@@ -542,12 +543,12 @@ test("Discover updates obey age, gender, reciprocal preferences, city and saved 
     { user: users.outsider },
     { approximateLocation: { type: "Point", coordinates: [89.36, 22.57] } },
   );
-  assert.equal(await hasMoment(), false);
+  assert.equal(await hasMoment(), true);
   await Profile.updateOne({ user: users.bob }, { approximateLocation: null });
-  assert.equal(await hasMoment(), false);
+  assert.equal(await hasMoment(), true);
 });
 
-test("Discover mode narrows existing connections to preferences while matched mode retains them", async () => {
+test("Discover and matched modes retain connections regardless of preferences", async () => {
   const moment = await publish("alice");
   await Profile.updateOne(
     { user: users.bob },
@@ -556,7 +557,7 @@ test("Discover mode narrows existing connections to preferences while matched mo
   assert.equal((await get("bob", "feed")).body.data.items[0].id, moment);
   assert.equal(
     (await get("bob", "feed?scope=discover")).body.data.items.length,
-    0,
+    1,
   );
 });
 
